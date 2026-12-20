@@ -1,0 +1,1152 @@
+/* Elo Guard — app: views, the check flow and all rendering. */
+(function (root) {
+  'use strict';
+  var EG = root.EG, A = EG.analysis, S = EG.scoring, api = EG.api, store = EG.store;
+  var $ = function (id) { return document.getElementById(id); };
+  var TCS = ['bullet', 'blitz', 'rapid', 'classical'];
+  var TCN = { bullet: 'Bullet', blitz: 'Blitz', rapid: 'Rapid', classical: 'Classical' };
+  var PN = { lichess: 'Lichess', chesscom: 'Chess.com' };
+  var HOUR = 3600000, DAY = 86400000;
+  var STOP_CAP = 37;
+
+  var state = { view: 'home', account: null, tc: null, games: {}, check: null, result: null, prefetch: null };
+  var board, heroBoard;
+  var mode = null;   // 'reflex' | 'puzzle' | null
+  var pz = null;     // current puzzle state
+  var rx = null;     // current reflex drill
+
+  /* ---------------- helpers ---------------- */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function signed(n) { n = Math.round(n); return n > 0 ? '+' + n : n < 0 ? '−' + Math.abs(n) : '±0'; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many || one + 's'); }
+  function ago(t) {
+    if (!t) return '';
+    var m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return m + ' min ago';
+    var h = Math.round(m / 60);
+    if (h < 24) return h + ' h ago';
+    var d = Math.round(h / 24);
+    if (d < 60) return plural(d, 'day') + ' ago';
+    return new Date(t).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  }
+  function when(t) {
+    return new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+  function secs(s) { return s < 60 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ':' + ('0' + Math.floor(s % 60)).slice(-2); }
+  function key(acc) { return acc.platform + ':' + acc.id; }
+  function level(v) { return v >= 60 ? 'go' : v >= 50 ? 'warm' : v >= 38 ? 'casual' : 'rest'; }
+  function uniq(a) { return a.filter(function (x, i) { return a.indexOf(x) === i; }); }
+  function chessReady() { return typeof root.Chess === 'function'; }
+  function focusTop(el) { if (el) { el.setAttribute('tabindex', '-1'); el.focus({ preventScroll: true }); } }
+
+  /* ---------------- dial ---------------- */
+  var ZONES = [[0, 38, 'rest'], [38, 50, 'casual'], [50, 60, 'warm'], [60, 100, 'go']];
+  function pt(v, r) { var a = Math.PI * (1 - v / 100); return [60 + r * Math.cos(a), 62 - r * Math.sin(a)]; }
+  function arc(v1, v2, r) {
+    var a = pt(v1, r), b = pt(v2, r);
+    return 'M' + a[0].toFixed(2) + ' ' + a[1].toFixed(2) + 'A' + r + ' ' + r + ' 0 0 1 ' + b[0].toFixed(2) + ' ' + b[1].toFixed(2);
+  }
+  function dial(el, score, mono) {
+    var r = 48, html = '<svg viewBox="0 0 120 72" role="img" aria-label="Readiness ' + score + ' out of 100">';
+    if (mono) {
+      html += '<path d="' + arc(0, 100, r) + '" fill="none" stroke="currentColor" stroke-opacity=".25" stroke-width="11" stroke-linecap="round"/>';
+      if (score > 0) html += '<path d="' + arc(0, Math.max(1, score), r) + '" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round"/>';
+    } else {
+      ZONES.forEach(function (z) {
+        html += '<path d="' + arc(z[0] + 0.6, z[1] - 0.6, r) + '" fill="none" stroke="var(--' + z[2] + ')" stroke-width="11"/>';
+      });
+    }
+    html += '<g class="needle" style="transform:rotate(-90deg)"><circle cx="60" cy="' + (62 - r) + '" r="7.5" fill="' + (mono ? 'currentColor' : '#fff') + '" stroke="' + (mono ? 'rgba(0,0,0,.25)' : '#1d1814') + '" stroke-width="2.5"/></g>';
+    html += '<text x="60" y="60" text-anchor="middle" font-size="31">' + score + '</text></svg>';
+    el.innerHTML = html;
+    var g = el.querySelector('.needle');
+    requestAnimationFrame(function () { requestAnimationFrame(function () { g.style.transform = 'rotate(' + ((score / 100) * 180 - 90) + 'deg)'; }); });
+  }
+
+  /* ---------------- views & routing ---------------- */
+  var VIEWS = ['home', 'profile', 'test', 'result', 'history', 'how'];
+  function show(v) {
+    VIEWS.forEach(function (x) { $('v-' + x).hidden = x !== v; });
+    var nav = v === 'history' || v === 'how' ? v : 'check';
+    document.querySelectorAll('[data-nav]').forEach(function (a) {
+      if (a.dataset.nav === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+  }
+  function go(view) {
+    state.view = view;
+    if (location.hash && location.hash !== '#check') history.replaceState(null, '', '#check');
+    show(view);
+    root.scrollTo(0, 0);
+  }
+  function route() {
+    var h = location.hash.slice(1);
+    if (h === 'history' || h === 'how') {
+      if (state.view === 'test') abortCheck();
+      if (h === 'history') renderHistory(); else renderHow();
+      show(h);
+      root.scrollTo(0, 0);
+      return;
+    }
+    if (state.view === 'profile' && state.account) { renderStart(); renderForm(); prefetchPuzzles(); }
+    show(state.view);
+  }
+
+  /* ---------------- home ---------------- */
+  function renderRecent() {
+    var list = (store.prefs().recent || []).slice(0, 4), el = $('recent');
+    if (!list.length) { el.hidden = true; return; }
+    el.hidden = false;
+    el.innerHTML = '<span>Recent:</span>' + list.map(function (r, i) {
+      return '<button type="button" class="chip" data-i="' + i + '">' + esc(r.username) + ' <small>' + PN[r.platform] + '</small></button>';
+    }).join('');
+    el.onclick = function (e) {
+      var b = e.target.closest('.chip');
+      if (!b) return;
+      var r = list[+b.dataset.i];
+      setPlatform(r.platform);
+      $('username').value = r.username;
+      connect(r.platform, r.username);
+    };
+  }
+  function setPlatform(p) { $(p === 'chesscom' ? 'pf-chesscom' : 'pf-lichess').checked = true; }
+  function platform() { return $('pf-chesscom').checked ? 'chesscom' : 'lichess'; }
+  function connectError(msg) {
+    var el = $('connect-err');
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+  function errorText(err, plat, user) {
+    var name = PN[plat];
+    if (!err) return 'Something went wrong.';
+    if (err.kind === 'notfound') return 'No ' + name + ' account called “' + user + '”. Check the spelling and the platform.';
+    if (err.kind === 'closed') return 'That ' + name + ' account is closed.';
+    if (err.kind === 'ratelimit') return name + ' is rate-limiting requests right now. Wait a minute and try again.';
+    if (err.kind === 'timeout') return name + ' took too long to answer. Try again in a moment.';
+    if (err.kind === 'network') return 'Couldn’t reach ' + name + '. Check your connection and try again.';
+    if (err.kind === 'norated') return err.message;
+    return name + ' returned an error (' + (err.status || err.message) + '). Try again shortly.';
+  }
+
+  function connect(plat, username) {
+    username = String(username || '').trim().replace(/^@/, '');
+    if (!/^[A-Za-z0-9_-]{2,30}$/.test(username)) {
+      connectError('Enter a ' + PN[plat] + ' username (letters, numbers, “-” and “_”).');
+      $('username').focus();
+      return Promise.resolve();
+    }
+    connectError('');
+    var btn = $('go');
+    btn.disabled = true;
+    btn.textContent = 'Fetching…';
+    return api.account(plat, username).then(function (acc) {
+      if (!Object.keys(acc.ratings).length) {
+        var e = new Error('“' + acc.username + '” has no rated bullet, blitz, rapid or classical games on ' + PN[plat] + ' yet.');
+        e.kind = 'norated';
+        throw e;
+      }
+      state.account = acc;
+      state.games = {};
+      state.result = null;
+      state.prefetch = null;
+      store.remember(plat, acc.username);
+      var saved = (store.prefs().tcs || {})[key(acc)];
+      state.tc = acc.ratings[saved] ? saved : defaultTc(acc);
+      renderProfile();
+      go('profile');
+      focusTop($('p-name'));
+      loadGames(state.tc);
+      prefetchPuzzles();
+    }).catch(function (err) {
+      connectError(errorText(err, plat, username));
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = 'Check my form';
+      renderRecent();
+    });
+  }
+  function defaultTc(acc) {
+    var best = null, bestV = -1;
+    TCS.forEach(function (tc) {
+      var r = acc.ratings[tc];
+      if (!r) return;
+      var v = acc.platform === 'chesscom' ? r.asOf || 0 : r.games;
+      if (v > bestV) { bestV = v; best = tc; }
+    });
+    return best;
+  }
+
+  /* ---------------- games & analysis ---------------- */
+  function gameList(tc) {
+    var g = state.games[tc];
+    if (!g) return [];
+    var seen = {};
+    return g.list.filter(function (x) { if (seen[x.id]) return false; seen[x.id] = 1; return true; });
+  }
+  function analysisFor(tc) {
+    var acc = state.account, g = state.games[tc];
+    if (!acc || !g || (!g.done && !g.list.length)) return null;
+    var r = acc.ratings[tc] || {};
+    return A.analyse(gameList(tc), tc, { rating: r.rating, lastPlayed: r.asOf, rules: store.rules(key(acc), tc) });
+  }
+
+  function loadGames(tc, force) {
+    var acc = state.account;
+    if (!acc || !acc.ratings[tc]) return;
+    var g = state.games[tc];
+    if (g && !force && (g.loading || g.done)) { renderForm(); return; }
+    g = state.games[tc] = { list: [], loading: true, done: false, deep: false, error: null };
+    renderForm();
+    var pending = null;
+    function soon() {
+      if (pending) return;
+      pending = setTimeout(function () { pending = null; if (state.tc === tc && state.games[tc] === g) renderForm(); }, 300);
+    }
+    function push(n) { if (state.games[tc] === g) { g.list.push(n); soon(); } }
+    var first;
+    if (acc.platform === 'lichess') {
+      first = api.games('lichess', acc.username, tc, { max: 40, onGame: push }).then(function (list) {
+        g.loading = false;
+        g.done = true;
+        afterGames(tc, g);
+        return list;
+      });
+      // Older games, for personal patterns, keep streaming in the background.
+      first.then(function (list) {
+        if (list.length < 40 || state.games[tc] !== g) return;
+        var oldest = Math.min.apply(null, list.map(function (x) { return x.start || x.end; }));
+        g.deep = true;
+        renderForm();
+        api.games('lichess', acc.username, tc, { max: 160, until: oldest - 1, onGame: push }).then(function () {
+          g.deep = false;
+          afterGames(tc, g);
+        }, function () { g.deep = false; afterGames(tc, g); });
+      }, function () {});
+    } else {
+      first = api.games('chesscom', acc.username, tc, { want: 150, maxMonths: 3 }).then(function (list) {
+        g.list = list;
+        g.loading = false;
+        g.done = true;
+        afterGames(tc, g);
+      });
+    }
+    first.catch(function (err) {
+      g.loading = false;
+      g.deep = false;
+      g.error = err;
+      if (state.tc === tc && state.games[tc] === g) renderForm();
+    });
+    g.ready = first.then(function () {}, function () {});
+  }
+
+  // Add newly finished games to what we already have (keeps the older games for patterns).
+  function mergeGames(g, fresh, platform) {
+    var byId = {};
+    g.list.forEach(function (x) { byId[x.id] = x; });
+    fresh.forEach(function (x) { if (!byId[x.id] || x.diff != null) byId[x.id] = x; });
+    var list = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return a.end - b.end; });
+    if (platform === 'chesscom') {
+      // Chess.com ratings are post-game: a game whose change was unknown takes it from the game before.
+      for (var i = 1; i < list.length; i++) {
+        if (list[i].diff == null) { list[i] = Object.assign({}, list[i], { before: list[i - 1].after, diff: list[i].after - list[i - 1].after }); }
+      }
+    }
+    g.list = list;
+  }
+
+  // Right before a check: live rating again and any games finished since the page loaded,
+  // so streaks and stop rules reflect the last few minutes.
+  function refreshForCheck(tc) {
+    var acc = state.account;
+    var latest = api.account(acc.platform, acc.username).then(function (fresh) {
+      if (state.account === acc) state.account = fresh;
+    }, function () {});
+    return latest.then(function () {
+      var cur = state.account, g = state.games[tc];
+      if (!g || g.error) { loadGames(tc, true); return state.games[tc].ready; }
+      if (!g.done) return g.ready;
+      var req = cur.platform === 'lichess'
+        ? api.games('lichess', cur.username, tc, { max: 30 })
+        : api.games('chesscom', cur.username, tc, { want: 1, maxMonths: 1 });
+      return req.then(function (fresh) {
+        if (state.games[tc] !== g) return;
+        mergeGames(g, fresh, cur.platform);
+        g.refreshedAt = Date.now();
+        afterGames(tc, g);
+      });
+    }).catch(function () {});
+  }
+  function afterGames(tc, g) {
+    if (state.games[tc] !== g) return;
+    updateOutcomes(tc);
+    if (state.tc === tc) { renderForm(); renderStart(); }
+  }
+
+  // Record what happened after earlier checks for this player and time control.
+  function updateOutcomes(tc) {
+    var acc = state.account, list = gameList(tc), now = Date.now();
+    if (!acc || !list.length) return;
+    var oldest = Math.min.apply(null, list.map(function (g) { return g.end; }));
+    store.history().forEach(function (h) {
+      if (h.account !== key(acc) || h.tc !== tc || (h.outcome && h.outcome.final)) return;
+      if (h.ts < oldest && list.length >= 30) return; // our window no longer reaches back that far
+      var o = A.outcomeAfter(list, h.ts, 3);
+      o.final = now > h.ts + 3 * HOUR + 15 * 60000;
+      o.checkedAt = now;
+      store.updateCheck(h.id, { outcome: o });
+    });
+  }
+
+  /* ---------------- player page ---------------- */
+  function renderProfile() {
+    var acc = state.account;
+    $('p-name').innerHTML = (acc.title ? '<span class="title-badge">' + esc(acc.title) + '</span>' : '') + esc(acc.username);
+    var meta = [PN[acc.platform]];
+    if (acc.seenAt) meta.push((acc.platform === 'lichess' ? 'seen ' : 'online ') + ago(acc.seenAt));
+    meta.push('ratings fetched ' + new Date(acc.fetchedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+    $('p-meta').innerHTML = esc(meta.join(' · ')) + ' · <a href="' + esc(acc.url) + '" target="_blank" rel="noopener" style="color:inherit">profile</a>';
+    var av = $('p-avatar');
+    if (acc.avatar) { av.src = acc.avatar; av.hidden = false; } else { av.hidden = true; av.removeAttribute('src'); }
+    if (acc.flagged) $('p-meta').innerHTML += ' · <b>account flagged or closed</b>';
+
+    $('p-tcs').innerHTML = TCS.filter(function (tc) { return acc.ratings[tc]; }).map(function (tc) {
+      var r = acc.ratings[tc], bits = [plural(r.games, 'game')];
+      if (r.prov) bits.push('provisional');
+      var trend = '';
+      if (acc.platform === 'lichess' && r.prog) trend = ' · <span class="' + (r.prog > 0 ? 'up' : 'down') + '">' + signed(r.prog) + ' recently</span>';
+      if (r.asOf && Date.now() - r.asOf > 30 * DAY) bits.push('last played ' + new Date(r.asOf).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }));
+      return '<label class="tc' + (tc === state.tc ? ' on' : '') + '"><input type="radio" name="tc" value="' + tc + '"' + (tc === state.tc ? ' checked' : '') + '>' +
+        '<span class="tn">' + TCN[tc] + '</span><span class="tr">' + esc(r.rating) + '</span>' +
+        '<span class="tm">' + esc(bits.join(' · ')) + trend + '</span></label>';
+    }).join('');
+    renderForm();
+    renderStart();
+  }
+
+  function sparkline(vals) {
+    if (vals.length < 2) return '';
+    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals), span = Math.max(10, hi - lo);
+    var W = 300, H = 80, n = vals.length;
+    var pts = vals.map(function (v, i) { return [(i / (n - 1)) * W, H - 6 - ((v - lo) / span) * (H - 12)]; });
+    var d = pts.map(function (p, i) { return (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join('');
+    return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true">' +
+      '<path class="ar2" d="' + d + 'L' + W + ' ' + H + 'L0 ' + H + 'Z"/><path class="ln" d="' + d + '"/></svg>';
+  }
+
+  function renderForm() {
+    var el = $('p-form'), acc = state.account, tc = state.tc;
+    if (!acc || !tc) return;
+    var g = state.games[tc];
+    var head = '<h2>' + TCN[tc] + ' form</h2>';
+    if (!g || (g.loading && !g.list.length)) {
+      el.innerHTML = head + '<p class="loading"><span class="spin"></span>Reading your recent rated ' + tc + ' games…</p>';
+      renderPatterns(null, g);
+      return;
+    }
+    if (g.error && !g.list.length) {
+      el.innerHTML = head + '<p class="err">' + esc(errorText(g.error, acc.platform, acc.username)) + '</p><button type="button" class="btn ghost" id="p-retry">Try again</button>';
+      $('p-retry').onclick = function () { loadGames(tc, true); };
+      renderPatterns(null, g);
+      return;
+    }
+    var an = analysisFor(tc);
+    var t = an.today, s = an.session, st = an.streak;
+    var stats = [
+      ['Today', t.games ? '<span class="' + (t.net > 0 ? 'pos' : t.net < 0 ? 'neg' : '') + '">' + signed(t.net) + '</span>' : '—',
+        t.games ? plural(t.games, 'game') + ' · ' + t.w + 'W ' + t.d + 'D ' + t.l + 'L' : 'No games yet today'],
+      ['This session', s.active ? plural(s.games, 'game') : '—',
+        s.active ? A.duration(Math.max(1, s.minutes)) + ' · ' + signed(s.net) : an.last ? 'Not playing now. Last game ' + ago(an.last.end) : 'No recent games'],
+      ['Streak', st.kind ? plural(st.n, { W: 'win', L: 'loss', D: 'draw' }[st.kind], { W: 'wins', L: 'losses', D: 'draws' }[st.kind]) : '—',
+        st.kind ? (st.n > 1 ? 'in a row' : 'most recent game') : ''],
+      ['Last ' + (an.last20.n || 20), an.last20.perf || '—', an.last20.n ? 'performance · ' + signed(an.last20.net) : '']
+    ];
+    var html = head + '<div class="stats">' + stats.map(function (x) {
+      return '<div class="stat"><span>' + x[0] + '</span><b>' + x[1] + '</b><small>' + esc(x[2]) + '</small></div>';
+    }).join('') + '</div>';
+
+    var recent = an.games.slice(-20);
+    if (recent.length) {
+      var cells = recent.map(function (x) {
+        var c = x.score === 1 ? 'w' : x.score === 0 ? 'l' : 'd';
+        var label = { w: 'Win', l: 'Loss', d: 'Draw' }[c] + ' vs ' + x.oppName + ' (' + x.opp + ')' + (x.diff != null ? ', ' + signed(x.diff) : '') + ', ' + when(x.end);
+        return '<a class="' + c + '" href="' + esc(x.url) + '" target="_blank" rel="noopener" title="' + esc(label) + '" aria-label="' + esc(label) + '"></a>';
+      });
+      for (var i = cells.length; i < 20; i++) cells.unshift('<i></i>');
+      html += '<div class="strip-wrap"><div class="strip-h"><span>Last ' + recent.length + ' results, oldest first</span><span>' +
+        (an.trend.length > 1 ? 'Rating ' + an.trend[0] + ' → ' + an.trend[an.trend.length - 1] : '') + '</span></div><div class="strip">' + cells.join('') + '</div></div>';
+      html += sparkline(an.trend);
+    }
+    var order = { stop: 0, warn: 1, info: 2, good: 3 };
+    var flags = an.flags.slice().sort(function (a, b) { return order[a.level] - order[b.level]; });
+    if (!flags.length) flags = [{ level: 'good', title: 'Nothing worrying in your recent games', detail: 'No tilt streak, no long session and no big losses today.' }];
+    html += '<ul class="flags">' + flags.map(function (f) {
+      return '<li class="' + f.level + '"><b>' + esc(f.title) + '</b><span>' + esc(f.detail) + '</span></li>';
+    }).join('') + '</ul>';
+    if (g.deep) html += '<p class="fine loading"><span class="spin"></span>Reading older games for your personal patterns (' + an.n + ' so far)…</p>';
+    else if (!an.n) html += '<p class="fine">' + (acc.platform === 'chesscom' ? 'No rated ' + tc + ' games in your last three months on Chess.com.' : 'No rated ' + tc + ' games found.') + '</p>';
+    else html += '<p class="fine">Based on your last ' + plural(an.n, 'rated ' + tc + ' game') + '.' + (acc.platform === 'chesscom' ? ' Chess.com can take a few minutes to publish a finished game.' : '') + '</p>';
+    el.innerHTML = html;
+    renderPatterns(an, g);
+  }
+
+  function prow(label, st, weakNote) {
+    var few = st.n < 8;
+    var v = Math.max(-0.2, Math.min(0.2, st.raw)), w = (Math.abs(v) / 0.2) * 50;
+    var weak = st.n >= 25 && st.shrunk <= -0.04;
+    return '<div class="prow' + (few ? ' few' : '') + (weak ? ' weak' : '') + '"><div class="prow-h"><span>' + esc(label) + (weak && weakNote ? ' · possible weak spot' : '') + '</span><em>' +
+      (st.n ? A.pct(st.raw) + ' · ' + plural(st.n, 'game') : 'no games') + '</em></div>' +
+      '<div class="dv">' + (few ? '' : '<i class="' + (v >= 0 ? 'p' : 'n') + '" style="width:' + w.toFixed(1) + '%"></i>') + '</div></div>';
+  }
+  function renderPatterns(an, g) {
+    var el = $('p-patterns'), tc = state.tc;
+    if (!an || !an.patterns) {
+      var why = !g || g.loading || g.deep ? 'Loading…' : 'Personal patterns appear once there are 30 or more rated ' + tc + ' games to learn from' + (an ? ' (found ' + an.n + ').' : '.');
+      el.innerHTML = '<h2>Your patterns in ' + tc + '</h2><p class="sub">' + esc(why) + '</p>';
+      return;
+    }
+    var P = an.patterns;
+    el.innerHTML = '<h2>Your patterns in ' + tc + '</h2>' +
+      '<p class="sub">Your score above or below what the ratings predicted, across your last ' + P.n + ' games. Bars to the left of the line mean you lose more than your rating says you should. Faded rows have too few games to mean much, and even 25–50 games can be noise, so treat these as hints.</p>' +
+      '<div class="pat-grid">' +
+      '<div class="pat"><h3>After a result</h3>' + prow('After a win', P.afterWin) + prow('After a loss', P.afterLoss, true) + prow('After two losses', P.after2Losses, true) + '</div>' +
+      '<div class="pat"><h3>Deeper into a session</h3>' + P.position.map(function (b) { return prow(b.label, b, true); }).join('') + '</div>' +
+      '<div class="pat"><h3>Time of day</h3>' + P.hours.map(function (b) { return prow(b.label, b, true); }).join('') + '</div></div>';
+  }
+
+  function currentMu() {
+    var acc = state.account, tc = state.tc;
+    var base = S.baseline(store.history(), key(acc), tc);
+    return { mu: base ? base.tactics : S.puzzleTarget(acc.platform, tc, acc.ratings[tc].rating), base: base };
+  }
+  function puzzleCount() { var c = document.querySelector('input[name="len"]:checked'); return c ? +c.value : 6; }
+
+  function renderStart() {
+    var acc = state.account, tc = state.tc;
+    if (!acc || !tc) return;
+    var m = currentMu(), n = puzzleCount(), lad = api.ladder(m.mu, n, -400, 150);
+    $('p-start-text').textContent = 'About ' + (n <= 4 ? 3 : n >= 10 ? 6 : 4) + ' minutes: a quick check-in, a 25-second reflex drill, then ' + n + ' timed puzzles. Tuned for ' + tc + '.';
+    $('p-mu').textContent = m.base
+      ? 'Puzzles from about ' + lad[0] + ' to ' + lad[lad.length - 1] + ', centred on your own average of ' + m.base.tactics + ' from ' + plural(m.base.n, 'earlier check') + '.'
+      : 'Puzzles from about ' + lad[0] + ' to ' + lad[lad.length - 1] + ' (Lichess puzzle ratings), estimated from your ' + acc.ratings[tc].rating + ' ' + tc + ' rating. It calibrates to you after two checks.';
+    var rules = store.rules(key(acc), tc);
+    $('r-stop').value = rules.stopLoss;
+    $('r-losses').value = rules.maxLosses;
+  }
+  function saveRules() {
+    var acc = state.account, tc = state.tc;
+    if (!acc) return;
+    var stop = Math.max(5, Math.min(300, Math.round(+$('r-stop').value || 0)));
+    var losses = Math.max(2, Math.min(10, Math.round(+$('r-losses').value || 0)));
+    if (!stop || !losses) return;
+    store.setRules(key(acc), tc, { stopLoss: stop, maxLosses: losses });
+    renderForm();
+  }
+
+  function prefetchPuzzles() {
+    if (!state.account || !state.tc) return;
+    var m = currentMu(), n = puzzleCount(), k = m.mu + '|' + n;
+    if (state.prefetch && state.prefetch.key === k) return state.prefetch.promise;
+    var promise = api.puzzles(m.mu, n, [-400, 150]);
+    promise.catch(function () {});
+    state.prefetch = { key: k, promise: promise };
+    return promise;
+  }
+
+  /* ---------------- the check ---------------- */
+  function steps(now) {
+    var order = ['checkin', 'reflex', 'puzzles'], idx = order.indexOf(now);
+    document.querySelectorAll('#t-steps li').forEach(function (li, i) {
+      li.classList.toggle('now', i === idx);
+      li.classList.toggle('done', i < idx);
+    });
+    $('t-steps').hidden = now === 'warmup';
+  }
+  function side(html) { $('t-side').innerHTML = html; }
+  function overlay(html) { var o = $('t-overlay'); o.innerHTML = html ? '<div>' + html + '</div>' : ''; o.hidden = !html; }
+
+  function startCheck(len) {
+    var acc = state.account, tc = state.tc;
+    if (!acc || !tc) return;
+    if (len) { var r = $('len-' + len); if (r) r.checked = true; }
+    var m = currentMu(), n = puzzleCount();
+    var prior = store.history().filter(function (h) { return h.account === key(acc) && h.tc === tc && h.tactics; }).length;
+    state.check = {
+      id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      active: true, ts: Date.now(), tc: tc, rating: acc.ratings[tc].rating,
+      mu: m.mu, ref: m.base ? m.base.tactics : m.mu, base: m.base, n: n, prior: prior,
+      checkin: {}, reflex: null, results: [],
+      puzzles: prefetchPuzzles(),
+      refresh: refreshForCheck(tc)
+    };
+    document.querySelectorAll('#t-checkin input[type="radio"]').forEach(function (i) { i.checked = false; });
+    go('test');
+    steps('checkin');
+    $('t-checkin').hidden = false;
+    $('t-arena').hidden = true;
+    focusTop($('t-checkin').querySelector('h2'));
+  }
+  function abortCheck() {
+    stopReflex();
+    stopPuzzle();
+    mode = null;
+    set = null;
+    if (state.check) state.check.active = false;
+    state.check = null;
+    state.prefetch = null; // a restarted check gets new puzzles
+    overlay('');
+    if (board) { board.setInteractive(false); board.clear(); }
+    if (state.view === 'test') state.view = state.account ? 'profile' : 'home';
+  }
+  function readCheckin() {
+    var c = {};
+    ['sleep', 'energy', 'mood', 'focus'].forEach(function (q) {
+      var i = document.querySelector('#t-checkin input[name="' + q + '"]:checked');
+      if (i) c[q] = i.value;
+    });
+    return c;
+  }
+
+  /* ---- reflex drill ---- */
+  function startReflexStep() {
+    var c = state.check;
+    c.checkin = readCheckin();
+    steps('reflex');
+    $('t-checkin').hidden = true;
+    $('t-arena').hidden = false;
+    mode = 'reflex';
+    board.setInteractive(false);
+    board.setOrientation('white');
+    board.clear();
+    overlay('Tap white pieces<small>Ignore black ones. 16 pieces, about 25 seconds.</small>');
+    side('<h2>Reflex drill</h2><p>Pieces appear one at a time. Tap <b>white</b> pieces as fast as you can. Don’t tap <b>black</b> pieces.</p>' +
+      '<p class="fine">Keep this tab in front. Switching away pauses the drill.</p>' +
+      '<button type="button" class="btn primary" id="rx-go">Start the drill</button>' +
+      '<button type="button" class="linkish" id="rx-skip">Skip the drill</button>');
+    $('rx-go').onclick = runReflex;
+    $('rx-skip').onclick = function () { c.reflex = null; startPuzzleStep(); };
+    focusTop($('t-side').querySelector('h2'));
+  }
+
+  // Shuffled go/no-go order: starts with a white piece, never three black pieces in a row.
+  function trials(total, nogo) {
+    var t;
+    do {
+      t = [];
+      for (var i = 0; i < total; i++) t.push(i < nogo);
+      for (var j = t.length - 1; j > 0; j--) { var k = Math.floor(Math.random() * (j + 1)); var x = t[j]; t[j] = t[k]; t[k] = x; }
+    } while (t[0] || /111/.test(t.map(Number).join('')));
+    return t.map(function (isNoGo) { return { go: !isNoGo }; });
+  }
+
+  function runReflex() {
+    var c = state.check;
+    var list = trials(16, 5), i = -1, rts = [], lapses = 0, fas = 0, timer = null, cur = null, last = null;
+    var squares = [];
+    for (var f = 0; f < 8; f++) for (var r = 1; r <= 8; r++) squares.push('abcdefgh'[f] + r);
+    overlay('');
+    side('<h2>Reflex drill</h2><p>Tap <b>white</b>. Leave <b>black</b> alone.</p><div class="meter"><div class="meter-h"><span id="rx-n">Piece 0 of 16</span><span id="rx-s"></span></div><div class="bar"><i id="rx-bar"></i></div></div>');
+    rx = {
+      running: true,
+      tap: function (sq, e) {
+        if (!rx || !rx.running) return;
+        var t = e.timeStamp || performance.now();
+        if (!cur || cur.done || !cur.onset) { fas++; board.flash(sq, 'bad'); return; }
+        cur.done = true;
+        if (!cur.go) { fas++; board.flash(sq, 'bad'); return; }
+        if (sq !== cur.sq) { lapses++; board.flash(sq, 'bad'); end(); return; }
+        rts.push(Math.max(80, t - cur.onset));
+        board.flash(sq, 'good');
+        end();
+      },
+      stop: function () { clearTimeout(timer); rx = null; }
+    };
+    function end() { clearTimeout(timer); board.clear(); timer = setTimeout(next, 120); }
+    function next() {
+      i++;
+      var nEl = $('rx-n');
+      if (nEl) { nEl.textContent = 'Piece ' + Math.min(i + 1, list.length) + ' of ' + list.length; $('rx-bar').style.width = (i / list.length) * 100 + '%'; }
+      if (i >= list.length) return finish();
+      cur = null;
+      timer = setTimeout(function () {
+        var sq;
+        do { sq = squares[Math.floor(Math.random() * 64)]; } while (sq === last);
+        last = sq;
+        var tr = list[i];
+        board.pop(sq, (tr.go ? 'w' : 'b') + 'PNBRQK'.charAt(Math.floor(Math.random() * 6)));
+        // Onset = now, refined to the next frame (closer to when the piece is painted).
+        var mine = cur = { sq: sq, go: tr.go, onset: performance.now(), done: false };
+        requestAnimationFrame(function () { if (cur === mine && !mine.done) mine.onset = performance.now(); });
+        timer = setTimeout(function () {
+          if (!mine.done) { mine.done = true; if (mine.go) lapses++; }
+          end();
+        }, tr.go ? 1100 : 900);
+      }, 550 + Math.random() * 850);
+    }
+    function finish() {
+      if (rx) rx.running = false;
+      rx = null;
+      board.clear();
+      var med = A.median(rts);
+      c.reflex = { median: med ? Math.round(med) : null, lapses: lapses, falseAlarms: fas, hits: rts.length };
+      var base = c.base && c.base.reflexN >= 2 ? c.base.reflex : null;
+      side('<h2>Reflex drill done</h2>' +
+        '<div class="clock"><b>' + (c.reflex.median ? c.reflex.median + ' ms' : '—') + '</b><span>median tap</span></div>' +
+        '<p>' + plural(lapses, 'missed white piece') + ' · ' + plural(fas, 'false tap') + '.<br>' +
+        (base ? 'Your usual median is ' + base + ' ms.' : 'After two checks this compares with your own usual speed.') + '</p>' +
+        '<button type="button" class="btn primary" id="rx-next">Next: ' + c.n + ' puzzles</button>');
+      $('rx-next').onclick = startPuzzleStep;
+      $('rx-next').focus();
+    }
+    next();
+  }
+  function stopReflex() { if (rx) rx.stop(); rx = null; }
+
+  /* ---- puzzles ---- */
+  function startPuzzleStep() {
+    var c = state.check;
+    if (!c) return;
+    steps('puzzles');
+    mode = 'puzzle';
+    overlay('');
+    if (!chessReady()) {
+      side('<h2>Puzzles</h2><p class="err">The chess rules library didn’t load. Check your connection and reload the page.</p>');
+      return;
+    }
+    side('<h2>Puzzles</h2><p class="loading"><span class="spin"></span>Picking ' + c.n + ' puzzles at your level…</p>');
+    c.puzzles.then(function (set) {
+      if (!state.check || state.check !== c) return;
+      c.list = set.list.filter(function (p) { return new root.Chess().validate_fen(p.fen).valid; });
+      c.source = set.source;
+      if (!c.list.length) throw new Error('empty');
+      runSet(c.list, { practice: false, onDone: finishCheck });
+    }).catch(function () {
+      if (!state.check || state.check !== c) return;
+      side('<h2>Puzzles</h2><p class="err">Couldn’t load puzzles from the Lichess database or the Lichess API. Check your connection and try again.</p><button type="button" class="btn primary" id="pz-retry">Try again</button>');
+      $('pz-retry').onclick = function () { state.prefetch = null; c.puzzles = prefetchPuzzles(); startPuzzleStep(); };
+    });
+  }
+
+  function syncBoard(chess, animate) {
+    board.setPosition(EG.Board.fromChess(chess), animate);
+    var ksq = null;
+    if (chess.in_check()) {
+      var b = chess.board(), turn = chess.turn();
+      for (var r = 0; r < 8; r++) for (var f = 0; f < 8; f++) {
+        var p = b[r][f];
+        if (p && p.type === 'k' && p.color === turn) ksq = 'abcdefgh'[f] + (8 - r);
+      }
+    }
+    board.setCheck(ksq);
+  }
+  function uciMove(chess, uci) {
+    return chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci.charAt(4) || undefined });
+  }
+  function sanOf(chess, uci) {
+    var m = uciMove(chess, uci);
+    if (!m) return uci;
+    chess.undo();
+    return m.san;
+  }
+
+  var set = null; // {list, i, opts, results}
+  function runSet(list, opts) {
+    set = { list: list, i: -1, opts: opts, results: [] };
+    nextPuzzle();
+  }
+  function stopPuzzle() {
+    if (pz) { cancelAnimationFrame(pz.raf); clearTimeout(pz.capTimer); clearTimeout(pz.next); clearTimeout(pz.wait); pz.done = true; }
+    pz = null;
+  }
+  function nextPuzzle() {
+    stopPuzzle();
+    set.i++;
+    if (set.i >= set.list.length) { mode = null; board.setInteractive(false); set.opts.onDone(set.results); return; }
+    var p = set.list[set.i], c = state.check, practice = set.opts.practice;
+    var chess = new root.Chess(p.fen);
+    var solver = p.pre ? (chess.turn() === 'w' ? 'b' : 'w') : chess.turn();
+    var tc = practice ? state.tc : c.tc, mu = practice ? set.opts.mu : c.mu;
+    pz = { p: p, chess: chess, ply: 0, solver: solver, done: false, waiting: true, practice: practice, startedAt: 0 };
+    pz.par = S.par(p, mu, tc);
+    pz.cap = practice ? Infinity : S.cap(pz.par);
+    board.setInteractive(false);
+    board.setOrientation(solver === 'w' ? 'white' : 'black');
+    board.clearMarks();
+    board.clearArrows();
+    syncBoard(chess, false);
+    if (p.last) board.setLastMove(p.last.slice(0, 2), p.last.slice(2, 4));
+    var dots = set.list.map(function (_, i) {
+      var r = set.results[i];
+      return '<li class="' + (r ? (r.solved ? (r.time > r.par ? 'slow' : 'ok') : 'no') : i === set.i ? 'now' : '') + '"></li>';
+    }).join('');
+    side('<div class="pz-top"><b>' + (practice ? 'Warm-up ' : 'Puzzle ') + (set.i + 1) + ' of ' + set.list.length + '</b>' +
+      '<span class="turn"><i class="' + solver + '"></i>' + (solver === 'w' ? 'White' : 'Black') + ' to move</span></div>' +
+      (practice ? '<p class="fine">No clock, no score. Just get your eye in.</p>'
+        : '<div class="clock"><b id="pz-clock">0.0 s</b><span id="pz-par">target ' + Math.round(pz.par) + ' s</span></div><div class="bar time" id="pz-bar"><i></i></div>') +
+      '<ol class="dots" aria-label="Progress">' + dots + '</ol>' +
+      '<p class="fb" id="pz-fb">' + (p.pre ? 'Watch your opponent’s move…' : 'Find the best move.') + '</p>' +
+      '<form class="typed" id="pz-typed" autocomplete="off"><label class="sr" for="pz-type">Type a move</label><input type="text" id="pz-type" placeholder="Or type a move, e.g. Nf3" spellcheck="false" autocapitalize="off"><button type="submit" class="btn ghost">Play</button></form>' +
+      '<button type="button" class="btn primary" id="pz-next" hidden>Next puzzle</button>' +
+      '<button type="button" class="linkish" id="pz-give">I don’t see it</button>' +
+      (practice ? '' : '<p class="fine">The clock keeps running if you switch tabs.</p>'));
+    $('pz-typed').onsubmit = function (e) {
+      e.preventDefault();
+      var inp = $('pz-type'), txt = inp.value.trim();
+      if (!pz || pz.done || pz.waiting || !txt) return;
+      var m = pz.chess.move(txt, { sloppy: true });
+      if (!m) { $('pz-fb').textContent = '“' + txt + '” isn’t a legal move here.'; $('pz-fb').className = 'fb no'; return; }
+      pz.chess.undo();
+      inp.value = '';
+      userMove(m.from, m.to, m.promotion);
+    };
+    $('pz-give').onclick = function () { if (pz && !pz.done && !pz.waiting) puzzleDone(false, { gaveUp: true }); };
+    $('pz-next').onclick = nextPuzzle;
+    var cur = pz;
+    if (p.pre) {
+      pz.wait = setTimeout(function () {
+        if (pz !== cur) return;
+        var m = uciMove(chess, p.pre);
+        if (!m) { set.list.splice(set.i, 1); set.i--; nextPuzzle(); return; }
+        syncBoard(chess, true);
+        board.setLastMove(m.from, m.to);
+        beginSolve();
+      }, 650);
+    } else beginSolve();
+  }
+
+  function beginSolve() {
+    var cur = pz;
+    cur.waiting = false;
+    cur.startedAt = performance.now();
+    board.setInteractive(true);
+    var fb = $('pz-fb');
+    if (fb) { fb.textContent = 'Find the best move for ' + (cur.solver === 'w' ? 'White' : 'Black') + '.'; fb.className = 'fb'; }
+    if (cur.practice) return;
+    var clock = $('pz-clock'), bar = $('pz-bar');
+    function tick() {
+      if (pz !== cur || cur.done) return;
+      var t = (performance.now() - cur.startedAt) / 1000;
+      clock.textContent = secs(t);
+      bar.firstChild.style.width = Math.min(100, (t / cur.cap) * 100) + '%';
+      bar.classList.toggle('late', t > cur.par);
+      bar.classList.toggle('over', t > cur.cap * 0.85);
+      if (t >= cur.cap) { puzzleDone(false, { timeout: true }); return; }
+      cur.raf = requestAnimationFrame(tick);
+    }
+    cur.raf = requestAnimationFrame(tick);
+    cur.capTimer = setTimeout(function () { if (pz === cur && !cur.done) puzzleDone(false, { timeout: true }); }, cur.cap * 1000 + 50);
+  }
+
+  function userMove(from, to, promo) {
+    var cur = pz;
+    if (!cur || cur.done || cur.waiting) return;
+    var expected = cur.p.solution[cur.ply];
+    var m = cur.chess.move({ from: from, to: to, promotion: promo });
+    if (!m) { syncBoard(cur.chess, true); return; }
+    var uci = m.from + m.to + (m.promotion || '');
+    syncBoard(cur.chess, true);
+    board.setLastMove(m.from, m.to);
+    var mate = cur.chess.in_checkmate();
+    if (uci === expected || mate) {
+      board.flash(m.to, 'good');
+      cur.ply++;
+      if (mate || cur.ply >= cur.p.solution.length) { puzzleDone(true); return; }
+      cur.waiting = true;
+      board.setInteractive(false);
+      var fb = $('pz-fb');
+      if (fb) { fb.textContent = 'Good. Keep going…'; fb.className = 'fb ok'; }
+      cur.wait = setTimeout(function () {
+        if (pz !== cur || cur.done) return;
+        var r = uciMove(cur.chess, cur.p.solution[cur.ply]);
+        cur.ply++;
+        if (r) { syncBoard(cur.chess, true); board.setLastMove(r.from, r.to); }
+        if (!r || cur.ply >= cur.p.solution.length) { puzzleDone(true); return; }
+        cur.waiting = false;
+        board.setInteractive(true);
+      }, 380);
+    } else {
+      board.flash(m.to, 'bad');
+      puzzleDone(false, { played: m.san, undo: true });
+    }
+  }
+
+  function puzzleDone(solved, info) {
+    var cur = pz;
+    if (!cur || cur.done) return;
+    info = info || {};
+    cur.done = true;
+    cancelAnimationFrame(cur.raf);
+    clearTimeout(cur.capTimer);
+    clearTimeout(cur.wait);
+    board.setInteractive(false);
+    var t = info.timeout ? cur.cap : (performance.now() - cur.startedAt) / 1000;
+    var p = cur.p, res = {
+      id: p.id, rating: p.rating, solved: solved, time: Math.round(t * 10) / 10, par: Math.round(cur.par * 10) / 10,
+      cap: cur.cap, themes: p.themes, url: p.url, steps: Math.ceil(p.solution.length / 2),
+      played: info.played || null, timeout: !!info.timeout, gaveUp: !!info.gaveUp
+    };
+    var fb = $('pz-fb'), html;
+    if (solved) {
+      html = cur.practice ? 'Solved.' : 'Solved in ' + secs(t) + (t > cur.par ? ', a bit slower than the ' + Math.round(cur.par) + ' s target.' : '.');
+      if (fb) { fb.textContent = html; fb.className = 'fb ok'; }
+      set.results.push(res);
+      cur.next = setTimeout(nextPuzzle, cur.practice ? 700 : 900);
+    } else {
+      if (info.undo) { cur.chess.undo(); }
+      var exp = p.solution[cur.ply];
+      res.best = sanOf(cur.chess, exp);
+      setTimeout(function () {
+        if (pz !== cur) return;
+        syncBoard(cur.chess, true);
+        board.clearMarks('last');
+        board.arrow(exp.slice(0, 2), exp.slice(2, 4), 'good');
+      }, info.undo ? 450 : 0);
+      var why = info.timeout ? 'Out of time.' : info.gaveUp ? 'No problem.' : res.played + ' isn’t it.';
+      if (fb) { fb.textContent = why + ' The move was ' + res.best + '.'; fb.className = 'fb no'; }
+      set.results.push(res);
+      var nb = $('pz-next');
+      if (nb) {
+        nb.hidden = false;
+        nb.textContent = set.i + 1 >= set.list.length ? (cur.practice ? 'Finish warm-up' : 'See my verdict') : 'Next puzzle';
+        nb.focus();
+      }
+      var give = $('pz-give');
+      if (give) give.hidden = true;
+    }
+    var dots = document.querySelectorAll('#t-side .dots li');
+    if (dots[set.i]) dots[set.i].className = solved ? (res.time > res.par && !cur.practice ? 'slow' : 'ok') : 'no';
+  }
+
+  /* ---------------- verdict ---------------- */
+  // Wait (briefly) for the pre-check refresh so the verdict uses your latest games.
+  function finishCheck(results) {
+    var c = state.check;
+    if (!c) return;
+    c.active = false;
+    side('<h2>Scoring</h2><p class="loading"><span class="spin"></span>Checking your latest games…</p>');
+    var timeout = new Promise(function (r) { setTimeout(r, 10000); });
+    Promise.race([c.refresh || Promise.resolve(), timeout]).then(function () {
+      if (state.check === c) scoreCheck(c, results);
+    });
+  }
+
+  function scoreCheck(c, results) {
+    var acc = state.account;
+    c.results = results;
+    if (acc.ratings[c.tc]) c.rating = acc.ratings[c.tc].rating;
+    var an = analysisFor(c.tc);
+    var tactics = S.tacticsPart(results, c.mu, c.ref, c.tc);
+    var speed = S.speedPart(tactics.speed, c.base ? c.base.speed : 1);
+    var reflex = c.reflex ? S.reflexPart(c.reflex, c.base) : null;
+    var checkin = S.checkinPart(c.checkin);
+    var form = an ? an.formScore : null;
+    var cap = null, capWhy = [];
+    if (an && an.stop) { cap = STOP_CAP; capWhy.push(an.stop); }
+    var recentLosses = an && an.streak.kind === 'L' && an.streak.n >= 2 && an.minutesSince != null && an.minutesSince < 180;
+    if (c.checkin.mood === 'tilted' && recentLosses) { cap = STOP_CAP; capWhy.push('You feel frustrated after ' + an.streak.n + ' straight losses.'); }
+    var comb = S.combine({
+      tactics: tactics.score, speed: speed, reflex: reflex ? reflex.score : null, form: form, checkin: checkin
+    }, c.tc, { reflexUncalibrated: !(c.base && c.base.reflexN >= 2), puzzlesUncalibrated: !c.base, cap: cap });
+    var shift = S.eloShift(comb.score);
+    var entry = {
+      id: c.id, ts: c.ts, account: key(acc), platform: acc.platform, username: acc.username, tc: c.tc, rating: c.rating, mu: c.mu,
+      tactics: { rHat: tactics.rHat, ref: tactics.ref, solved: tactics.solved, total: tactics.total, speed: tactics.speed, score: Math.round(tactics.score) },
+      speedScore: Math.round(speed),
+      reflex: c.reflex ? Object.assign({ score: Math.round(reflex.score) }, c.reflex) : null,
+      checkin: c.checkin, checkinScore: checkin, form: form,
+      flags: an ? an.flags.map(function (f) { return { id: f.id, level: f.level, title: f.title }; }) : [],
+      score: comb.score, verdict: comb.verdict.key, capped: comb.capped, shift: shift,
+      puzzles: results.map(function (r) { return { id: r.id, rating: r.rating, solved: r.solved, time: r.time, par: r.par }; }),
+      outcome: null
+    };
+    store.addCheck(entry);
+    state.result = { entry: entry, comb: comb, tactics: tactics, speed: speed, reflex: reflex, checkin: checkin, form: form, an: an, c: c, capWhy: capWhy, results: results };
+    state.check = null;
+    state.prefetch = null;
+    prefetchPuzzles();
+    renderResult();
+    go('result');
+    focusTop($('r-label'));
+  }
+
+  var SUMMARY = {
+    go: 'You’re at or above your normal level today. Play your games, and keep to your stop rules.',
+    warm: 'Close to your normal level, but not quite there. A few easy puzzles or one casual game should sharpen you up.',
+    casual: 'You’re noticeably below your normal level today. If you want to play, play unrated.',
+    rest: 'Today’s signals say rated games would probably cost you points. Take a break and come back fresh.'
+  };
+
+  function partRow(name, score, weight, text) {
+    if (score == null) return '<div class="part"><div class="part-h"><b>' + name + '</b><span>—</span></div><div class="pbar"></div><p>' + esc(text) + '</p></div>';
+    var v = Math.round(score);
+    return '<div class="part"><div class="part-h"><b>' + name + '<em>' + Math.round(weight * 100) + '% of the verdict</em></b><span>' + v + '</span></div>' +
+      '<div class="pbar"><i class="' + level(v) + '" style="width:' + v + '%"></i><u style="left:65%" title="Normal for you"></u></div><p>' + esc(text) + '</p></div>';
+  }
+
+  function renderResult() {
+    var R = state.result, e = R.entry, acc = state.account, an = R.an, c = R.c;
+    var band = $('r-band');
+    band.className = 'band verdict ' + e.verdict;
+    dial($('r-dial'), e.score, true);
+    $('r-who').textContent = TCN[e.tc] + ' · ' + e.username + ' on ' + PN[e.platform] + ' · rated ' + e.rating + (c.base ? '' : ' · calibrating, check ' + Math.min(2, c.prior + 1) + ' of 2');
+    $('r-label').textContent = R.comb.verdict.label;
+    var swing = an ? an.swing : 7;
+    var E = S.expectedVsEqual(e.shift);
+    var ten = Math.round(10 * swing * 2 * (E - 0.5));
+    $('r-summary').innerHTML = esc(SUMMARY[e.verdict]) +
+      (R.capWhy.length ? '<br><b>Capped by your stop rules:</b> ' + esc(R.capWhy.join(' ')) : '') +
+      '<span class="est" style="display:block;margin-top:10px">Rough estimate, not a measurement: you’re playing about ' + (e.shift === 0 ? 'at your rating' : Math.abs(e.shift) + ' points ' + (e.shift > 0 ? 'above' : 'below') + ' your rating') +
+      ', so you’d score about ' + Math.round(E * 100) + '% against equal opponents (' + (ten === 0 ? 'roughly even' : signed(ten) + ' points') + ' over 10 games).</span>';
+
+    var W = R.comb.weights, t = R.tactics;
+    var refName = c.base ? 'your average of ' + c.base.tactics : 'the starting estimate of ' + Math.round(c.ref);
+    var parts = [
+      partRow('Tactics', t.score, W.tactics || 0, 'About ' + t.rHat + ' today vs ' + refName + ' (' + signed(t.delta) + '). Solved ' + t.solved + ' of ' + t.total + '.'),
+      partRow('Speed', R.speed, W.speed || 0, t.speed != null ? 'Your solves took ' + t.speed.toFixed(2) + '× the target time' + (c.base ? ' (your usual is ' + c.base.speed.toFixed(2) + '×).' : '.') : 'No solves to time.'),
+      partRow('Reflex', R.reflex ? R.reflex.score : null, W.reflex || 0, !c.reflex ? 'Skipped.' : (c.reflex.median ? 'Median ' + c.reflex.median + ' ms vs ' + (c.base && c.base.reflexN >= 2 ? 'your usual ' : 'a rough starting value of ') + R.reflex.ref + ' ms' : 'No white piece tapped in time') + ' · ' + plural(c.reflex.lapses, 'miss', 'misses') + ' · ' + plural(c.reflex.falseAlarms, 'false tap') + '.'),
+      partRow('Form', R.form, W.form || 0, an ? (an.flags.filter(function (f) { return f.penalty > 0; }).map(function (f) { return f.title; }).join(' · ') || 'No warning signs in your recent games.') : 'Recent games unavailable.'),
+      partRow('Check-in', R.checkin, W.checkin || 0, Object.keys(c.checkin).length ? Object.keys(c.checkin).map(function (k) { return { sleep: 'Sleep', energy: 'Energy', mood: 'Mood', focus: 'Surroundings' }[k] + ': ' + ({ poor: 'poor', ok: 'OK', good: 'good', low: 'low', high: 'high', tilted: 'frustrated', neutral: 'neutral', calm: 'calm', distracted: 'distracted', focused: 'quiet' }[c.checkin[k]]); }).join(' · ') : 'Skipped.')
+    ];
+    $('r-bars').innerHTML = parts.join('') + '<p class="fine">' +
+      (c.base ? '' : 'Calibrating (check ' + Math.min(2, c.prior + 1) + ' of 2): until Elo Guard knows your normal level in ' + c.tc + ', puzzle results count half and the reflex drill counts half. ') +
+      'The line on each bar marks a normal day for you (65). Scores of 60 and up overall mean play rated.</p>';
+
+    var why = [];
+    R.capWhy.forEach(function (w) { why.push(['stop', w]); });
+    if (an) an.flags.forEach(function (f) { if (f.id !== 'stoploss' && f.id !== 'tilt') why.push([f.level, f.title + '. ' + f.detail]); });
+    if (t.delta <= -100) why.push(['warn', 'Tactics well below your normal: about ' + t.rHat + ' against ' + Math.round(t.ref) + '.']);
+    else if (t.delta >= 100) why.push(['good', 'Tactics sharper than usual: about ' + t.rHat + ' against ' + Math.round(t.ref) + '.']);
+    if (t.speed != null && t.speed > 1.4) why.push(['warn', 'Slow to find moves, ' + t.speed.toFixed(1) + '× the target time.']);
+    if (c.reflex && R.reflex && R.reflex.score < 45) why.push(['warn', 'Reflexes below par: ' + c.reflex.median + ' ms median, ' + plural(c.reflex.falseAlarms, 'false tap') + '.']);
+    if (c.checkin.sleep === 'poor') why.push(['warn', 'Poor sleep last night.']);
+    if (c.checkin.mood === 'tilted' && !R.capWhy.length) why.push(['warn', 'You feel frustrated, which makes chasing losses more tempting.']);
+    if (!why.length) why.push(['good', 'No red flags anywhere.']);
+
+    var rules = an ? an.rules : EG.defaultRules(e.tc);
+    var todo = [];
+    if (e.verdict === 'go') todo.push('Play. Stop if you lose ' + rules.stopLoss + ' points today or ' + rules.maxLosses + ' games in a row.');
+    if (e.verdict === 'warm') { todo.push('Do five easier warm-up puzzles (button below), then run a quick check.'); todo.push('Or play one casual game first.'); }
+    if (e.verdict === 'casual') { todo.push('Play unrated games today, or a slower time control.'); todo.push('If you play rated anyway, cap it at three games.'); }
+    if (e.verdict === 'rest') { todo.push('Stop for today, or step away from the board for at least an hour.'); todo.push('Come back and check again before your next rated game.'); }
+    var ids = an ? an.flags.map(function (f) { return f.id; }) : [];
+    if (ids.indexOf('long') >= 0) todo.push('Take a 15-minute break away from screens.');
+    if (ids.indexOf('tilt2') >= 0 || ids.indexOf('afterloss') >= 0) todo.push('Don’t queue the next game straight away. Wait ten minutes.');
+    if (ids.indexOf('rust') >= 0 || ids.indexOf('nogames') >= 0) todo.push('Treat your first game or two as a warm-up, or play them unrated.');
+    if (ids.indexOf('hour') >= 0) todo.push('Your results at this time of day are below par. Consider stopping earlier.');
+    if (c.checkin.sleep === 'poor' && e.verdict !== 'rest') todo.push('After poor sleep, prefer longer time controls over bullet.');
+    $('r-reasons').innerHTML = '<ul class="why">' + why.map(function (w) { return '<li class="' + w[0] + '">' + esc(w[1]) + '</li>'; }).join('') + '</ul>' +
+      '<h3>What to do</h3><ol class="todo">' + todo.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>';
+
+    $('r-plist').innerHTML = R.results.map(function (r, i) {
+      var cls = r.solved ? (r.time > r.par ? 'slow' : 'ok') : 'no';
+      var mark = r.solved ? '✓' : '✗';
+      var line = r.solved ? 'Solved in ' + secs(r.time) + ' (target ' + Math.round(r.par) + ' s)' : (r.timeout ? 'Out of time' : r.gaveUp ? 'Gave up' : 'Played ' + r.played) + '. Best was ' + r.best;
+      var themes = (r.themes || []).slice(0, 3).map(function (x) { return String(x).replace(/([a-z])([A-Z0-9])/g, '$1 $2').toLowerCase(); }).join(', ');
+      return '<div class="prow2"><span class="st ' + cls + '" aria-label="' + (r.solved ? 'Solved' : 'Missed') + '">' + mark + '</span><div><b>Puzzle ' + (i + 1) + ' · rated ' + esc(r.rating) + '</b><small>' + esc(line) + (themes ? ' · ' + esc(themes) : '') + '</small></div>' +
+        '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">Open on Lichess</a></div>';
+    }).join('') + '<p class="fine">Puzzles from the ' + esc(c.source || 'Lichess puzzle database') + '.</p>';
+    $('r-warm').hidden = e.verdict === 'rest';
+  }
+
+  /* ---------------- warm-up ---------------- */
+  function startWarmup() {
+    var acc = state.account;
+    if (!acc) return;
+    var m = currentMu();
+    go('test');
+    steps('warmup');
+    $('t-checkin').hidden = true;
+    $('t-arena').hidden = false;
+    mode = 'puzzle';
+    overlay('');
+    side('<h2>Warm-up</h2><p class="loading"><span class="spin"></span>Finding five easier puzzles…</p>');
+    var mu = m.mu - 250;
+    api.puzzles(mu, 5, [-150, 50]).then(function (s) {
+      if (state.view !== 'test') return;
+      var list = s.list.filter(function (p) { return chessReady() && new root.Chess().validate_fen(p.fen).valid; });
+      runSet(list, {
+        practice: true, mu: mu, onDone: function (res) {
+          var ok = res.filter(function (r) { return r.solved; }).length;
+          side('<h2>Warm-up done</h2><p>' + ok + ' of ' + res.length + ' solved. If you feel switched on, run a quick check before you play rated.</p>' +
+            '<button type="button" class="btn primary" id="w-check">Quick check (4 puzzles)</button><button type="button" class="btn ghost" id="w-back">Back to player</button>');
+          $('w-check').onclick = function () { startCheck(4); };
+          $('w-back').onclick = function () { go('profile'); };
+        }
+      });
+    }).catch(function () {
+      side('<h2>Warm-up</h2><p class="err">Couldn’t load puzzles. Check your connection.</p><button type="button" class="btn ghost" id="w-back">Back to player</button>');
+      $('w-back').onclick = function () { go('profile'); };
+    });
+  }
+
+  /* ---------------- history ---------------- */
+  function renderHistory() {
+    var h = store.history().slice().reverse();
+    var withOut = h.filter(function (x) { return x.outcome && x.outcome.games > 0; });
+    function group(list) {
+      var g = 0, net = 0, sc = 0, ex = 0;
+      list.forEach(function (x) { g += x.outcome.games; net += x.outcome.net; sc += x.outcome.score; ex += x.outcome.expected; });
+      return { checks: list.length, games: g, perGame: g ? net / g : 0, vs: g ? (sc - ex) / g : 0 };
+    }
+    var cleared = group(withOut.filter(function (x) { return x.verdict === 'go'; }));
+    var warned = group(withOut.filter(function (x) { return x.verdict !== 'go'; }));
+    function card(title, gr) {
+      if (!gr.checks) return '<div><strong>' + title + '</strong><b>—</b><span>No games played after these verdicts yet.</span></div>';
+      return '<div><strong>' + title + '</strong><b class="' + (gr.perGame >= 0 ? 'pos' : 'neg') + '">' + (gr.perGame >= 0 ? '+' : '−') + Math.abs(gr.perGame).toFixed(1) + '</b><span>points per game · ' +
+        plural(gr.games, 'game') + ' after ' + plural(gr.checks, 'check') + ' · ' + A.pct(gr.vs) + ' vs expected score</span></div>';
+    }
+    $('h-calib').innerHTML = '<h2>Did the verdicts hold?</h2>' +
+      (withOut.length
+        ? '<div class="calib">' + card('After “play rated”', cleared) + card('After a warning', warned) + '</div><p class="fine">Rated games played within three hours of each check. Updated when you load that player here. Small samples swing a lot.</p>'
+        : '<p class="sub">Play some rated games after a check, then open that player here again. This fills in with what actually happened to your rating after each verdict.</p>');
+    if (!h.length) {
+      $('h-list').innerHTML = '<h2>All checks</h2><p class="empty">No checks yet. <a href="#check">Run your first one.</a></p>';
+      return;
+    }
+    $('h-list').innerHTML = '<h2>All checks <small>' + h.length + '</small></h2><div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Player</th><th>Verdict</th><th>Tactics</th><th>Reflex</th><th>Afterwards</th></tr></thead><tbody>' +
+      h.map(function (x) {
+        var v = S.VERDICTS.filter(function (d) { return d.key === x.verdict; })[0] || S.VERDICTS[3];
+        var after = !x.outcome ? 'not checked yet' : x.outcome.games ? plural(x.outcome.games, 'game') + ', ' + signed(x.outcome.net) : x.outcome.final ? 'no games' : 'pending';
+        return '<tr><td>' + esc(when(x.ts)) + '</td><td>' + esc(x.username) + ' · ' + esc(PN[x.platform] || '') + ' ' + esc(TCN[x.tc] || '') + ' ' + esc(x.rating) + '</td>' +
+          '<td><span class="vd ' + esc(x.verdict) + '">' + esc(x.score) + ' · ' + esc(v.short) + '</span></td>' +
+          '<td>' + (x.tactics ? esc(x.tactics.rHat) + ' (' + esc(signed(x.tactics.rHat - x.tactics.ref)) + ')' : '—') + '</td>' +
+          '<td>' + (x.reflex && x.reflex.median ? esc(x.reflex.median) + ' ms' : '—') + '</td><td>' + esc(after) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+
+  function renderHow() {
+    var w = S.WEIGHTS, rows = ['tactics', 'speed', 'reflex', 'form', 'checkin'], names = { tactics: 'Tactics', speed: 'Speed', reflex: 'Reflex', form: 'Form', checkin: 'Check-in' };
+    $('how-weights').innerHTML = '<thead><tr><th>Signal</th>' + TCS.map(function (t) { return '<th>' + TCN[t] + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr><td>' + names[r] + '</td>' + TCS.map(function (t) { return '<td>' + Math.round(w[t][r] * 100) + '%</td>'; }).join('') + '</tr>'; }).join('') + '</tbody>';
+  }
+
+  /* ---------------- wiring ---------------- */
+  function init() {
+    var knight = EG.pieceUrl('bN');
+    document.querySelectorAll('.logo').forEach(function (l) { l.style.backgroundImage = knight; });
+    var fav = document.createElement('link');
+    fav.rel = 'icon';
+    fav.href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 45 45"><rect width="45" height="45" rx="10" fill="#efd9b6"/><svg x="3" y="2" width="39" height="39" viewBox="0 0 45 45">' + EG.pieceSvg('bN').replace(/^<svg[^>]*>|<\/svg>$/g, '') + '</svg></svg>');
+    document.head.appendChild(fav);
+
+    // Hero: Morphy's Opera Game (1858), just before 16.Qb8+!!
+    heroBoard = new EG.Board($('hero-board'));
+    if (chessReady()) {
+      var opera = new root.Chess('4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 1 16');
+      heroBoard.setPosition(EG.Board.fromChess(opera), false);
+    } else {
+      heroBoard.setPosition({ e8: 'bK', f8: 'bB', h8: 'bR', a7: 'bP', d7: 'bN', f7: 'bP', g7: 'bP', h7: 'bP', e6: 'bQ', e5: 'bP', g5: 'wB', e4: 'wP', b3: 'wQ', a2: 'wP', b2: 'wP', c2: 'wP', f2: 'wP', g2: 'wP', h2: 'wP', c1: 'wK', d1: 'wR' }, false);
+    }
+    heroBoard.arrow('b3', 'b8', 'good');
+    dial($('hero-dial'), 72, false);
+
+    board = new EG.Board($('board'), {
+      canMove: function (sq) { return mode === 'puzzle' && pz && !pz.done && !pz.waiting && board.pieces[sq] && board.pieces[sq].charAt(0) === pz.chess.turn(); },
+      dests: function (sq) { return pz ? uniq(pz.chess.moves({ square: sq, verbose: true }).map(function (m) { return m.to; })) : []; },
+      onMove: function (from, to, promo) { if (mode === 'puzzle') userMove(from, to, promo); },
+      onTap: function (sq, e) { if (mode === 'reflex' && rx) rx.tap(sq, e); }
+    });
+
+    var prefs = store.prefs();
+    if (prefs.platform) setPlatform(prefs.platform);
+    if (prefs.username) $('username').value = prefs.username;
+    renderRecent();
+
+    $('connect').addEventListener('submit', function (e) { e.preventDefault(); connect(platform(), $('username').value); });
+    $('p-change').onclick = function () { go('home'); $('username').select(); };
+    $('p-refresh').onclick = function () {
+      var acc = state.account;
+      if (!acc) return;
+      var btn = $('p-refresh');
+      btn.disabled = true;
+      api.account(acc.platform, acc.username).then(function (fresh) {
+        state.account = fresh;
+        if (!fresh.ratings[state.tc]) state.tc = defaultTc(fresh);
+        state.games = {};
+        renderProfile();
+        loadGames(state.tc, true);
+      }).catch(function (err) { alertForm(errorText(err, acc.platform, acc.username)); })
+        .then(function () { btn.disabled = false; });
+    };
+    $('p-tcs').addEventListener('change', function (e) {
+      if (e.target.name !== 'tc') return;
+      state.tc = e.target.value;
+      document.querySelectorAll('#p-tcs .tc').forEach(function (l) { l.classList.toggle('on', l.querySelector('input').checked); });
+      var all = store.prefs().tcs || {};
+      all[key(state.account)] = state.tc;
+      store.setPrefs({ tcs: all });
+      loadGames(state.tc);
+      renderStart();
+      prefetchPuzzles();
+    });
+    document.querySelectorAll('input[name="len"]').forEach(function (i) {
+      i.addEventListener('change', function () { renderStart(); prefetchPuzzles(); });
+    });
+    $('r-stop').addEventListener('change', saveRules);
+    $('r-losses').addEventListener('change', saveRules);
+    $('p-start-btn').onclick = function () { startCheck(); };
+    $('t-checkin-next').onclick = startReflexStep;
+    $('t-cancel').onclick = function () { abortCheck(); go('profile'); };
+    $('r-again').onclick = function () {
+      go('profile');
+      loadGames(state.tc, true);
+    };
+    $('r-warm').onclick = startWarmup;
+
+    var clearArmed = null;
+    $('h-clear').onclick = function () {
+      var b = $('h-clear');
+      if (!clearArmed) {
+        b.textContent = 'Click again to delete everything';
+        clearArmed = setTimeout(function () { clearArmed = null; b.textContent = 'Delete all saved data'; }, 4000);
+        return;
+      }
+      clearTimeout(clearArmed);
+      clearArmed = null;
+      store.clearAll();
+      b.textContent = 'Delete all saved data';
+      $('h-status').textContent = 'All saved checks, players and rules deleted.';
+      renderHistory();
+      renderRecent();
+    };
+    $('h-copy').onclick = function () {
+      var txt = JSON.stringify(store.history(), null, 2);
+      var done = function () { $('h-status').textContent = 'Copied ' + plural(store.history().length, 'check') + ' to the clipboard.'; };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, function () { $('h-status').textContent = 'Your browser blocked clipboard access.'; });
+      else $('h-status').textContent = 'Your browser blocked clipboard access.';
+    };
+    document.querySelectorAll('[data-jump]').forEach(function (a) {
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        var t = $(a.dataset.jump);
+        if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden && rx && rx.running) {
+        stopReflex();
+        board.clear();
+        side('<h2>Drill paused</h2><p>The tab went to the background, so the timing would be off. Start again when you’re ready.</p><button type="button" class="btn primary" id="rx-go">Restart the drill</button>');
+        $('rx-go').onclick = runReflex;
+      }
+    });
+    root.addEventListener('hashchange', route);
+    root.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && board && board.promoOpen) board.closePromo(null);
+    });
+    route();
+  }
+  function alertForm(msg) {
+    var el = $('p-form');
+    var p = document.createElement('p');
+    p.className = 'err';
+    p.textContent = msg;
+    el.insertBefore(p, el.children[1] || null);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})(window);

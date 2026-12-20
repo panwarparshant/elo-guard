@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elo Guard: check you're sharp before playing rated chess</title>
+<meta name="description" content="Elo Guard reads your live Lichess or Chess.com rating and recent games, runs a short reflex drill and timed puzzles at your level, and tells you whether to play rated, warm up, play casual or rest.">
+<meta name="theme-color" content="#2a1e16">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="#check" aria-label="Elo Guard home"><span class="logo" aria-hidden="true"></span>Elo Guard</a>
+    <nav aria-label="Main">
+      <a href="#check" data-nav="check">Check</a>
+      <a href="#history" data-nav="history">History</a>
+      <a href="#how" data-nav="how">How it works</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- Home: connect an account -->
+  <section id="v-home" class="view">
+    <div class="band hero">
+      <div class="hero-in">
+        <div class="hero-copy">
+          <h1>Sharp enough to play rated?</h1>
+          <p class="lead">Elo Guard reads your live rating and recent games from Lichess or Chess.com. Then it gives you a four-minute check: a reflex drill and timed puzzles at your level. You get a verdict before any rating points are on the line.</p>
+          <form id="connect" class="connect" novalidate>
+            <fieldset class="seg" id="platform">
+              <legend class="sr">Platform</legend>
+              <label><input type="radio" name="platform" value="lichess" id="pf-lichess" checked><span>Lichess</span></label>
+              <label><input type="radio" name="platform" value="chesscom" id="pf-chesscom"><span>Chess.com</span></label>
+            </fieldset>
+            <div class="field">
+              <label class="sr" for="username">Username</label>
+              <input id="username" name="username" type="text" placeholder="Your username" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="40" required>
+              <button type="submit" class="btn primary" id="go">Check my form</button>
+            </div>
+            <p class="err" id="connect-err" role="alert" hidden></p>
+            <div class="recent" id="recent" hidden></div>
+            <p class="fine">No login. Public data only, and your results stay in this browser.</p>
+          </form>
+        </div>
+        <figure class="hero-art" aria-label="Example board and verdict">
+          <div class="hero-board" id="hero-board"></div>
+          <figcaption class="dial-card">
+            <div class="dial" id="hero-dial"></div>
+            <div><strong>Cleared to play rated</strong><span>Example result</span></div>
+          </figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <div class="band steps-band">
+      <h2>What happens in a check</h2>
+      <ol class="steps">
+        <li><b>Live rating</b><span>Your current rating for each time control, straight from the site.</span><em>2 seconds</em></li>
+        <li><b>Form and tilt</b><span>Streaks, today's rating swing, session length, and the times you usually play worse.</span><em>Automatic</em></li>
+        <li><b>Reflex drill</b><span>Tap white pieces, ignore black ones. It measures alertness and impulse control.</span><em>25 seconds</em></li>
+        <li><b>Puzzles at your level</b><span>Six timed puzzles picked from the Lichess database to match your Elo.</span><em>About 3 minutes</em></li>
+        <li><b>Verdict</b><span>Play rated, warm up, play casual or rest, with the reasons.</span><em>Instant</em></li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- Player overview: ratings + form -->
+  <section id="v-profile" class="view" hidden>
+    <div class="band hero slim">
+      <div class="hero-in col">
+        <div class="phead">
+          <img id="p-avatar" alt="" width="56" height="56" hidden>
+          <div class="pname">
+            <h1 id="p-name">Player</h1>
+            <p id="p-meta"></p>
+          </div>
+          <div class="pactions">
+            <button type="button" class="btn ghost" id="p-refresh">Refresh</button>
+            <button type="button" class="btn ghost" id="p-change">Change player</button>
+          </div>
+        </div>
+        <div class="tcs" id="p-tcs" role="radiogroup" aria-label="Time control you are about to play"></div>
+      </div>
+    </div>
+    <div class="band paper">
+      <div class="grid2">
+        <section class="panel" id="p-form" aria-live="polite"></section>
+        <section class="panel start" id="p-start">
+          <h2>Ready check</h2>
+          <p id="p-start-text">A check-in, a reflex drill, then puzzles at your level.</p>
+          <div class="opt">
+            <span class="opt-l" id="len-label">Puzzles</span>
+            <div class="seg small" role="radiogroup" aria-labelledby="len-label">
+              <label><input type="radio" name="len" value="4" id="len-4"><span>4 quick</span></label>
+              <label><input type="radio" name="len" value="6" id="len-6" checked><span>6 standard</span></label>
+              <label><input type="radio" name="len" value="10" id="len-10"><span>10 thorough</span></label>
+            </div>
+          </div>
+          <p class="mu" id="p-mu"></p>
+          <button type="button" class="btn primary big" id="p-start-btn">Start the check</button>
+          <details class="rules">
+            <summary>Your stop rules</summary>
+            <div class="rules-in">
+              <label for="r-stop">Stop after losing this many points in a day</label>
+              <input type="number" id="r-stop" min="5" max="300" step="5" inputmode="numeric">
+              <label for="r-losses">Stop after this many losses in a row</label>
+              <input type="number" id="r-losses" min="2" max="10" step="1" inputmode="numeric">
+              <p class="fine">Saved for this player and time control.</p>
+            </div>
+          </details>
+        </section>
+      </div>
+      <section class="panel" id="p-patterns"></section>
+    </div>
+  </section>
+
+  <!-- The check itself -->
+  <section id="v-test" class="view" hidden>
+    <div class="band paper test-band">
+      <ol class="stepper" id="t-steps">
+        <li data-step="checkin">Check-in</li>
+        <li data-step="reflex">Reflex</li>
+        <li data-step="puzzles">Puzzles</li>
+      </ol>
+
+      <div class="checkin panel" id="t-checkin" hidden>
+        <h2>How are you, honestly?</h2>
+        <p class="sub">Four taps. Skip any you like.</p>
+        <div class="q" data-q="sleep"><span id="q-sleep">Last night's sleep</span>
+          <div class="seg" role="radiogroup" aria-labelledby="q-sleep">
+            <label><input type="radio" name="sleep" value="poor"><span>Poor</span></label>
+            <label><input type="radio" name="sleep" value="ok"><span>OK</span></label>
+            <label><input type="radio" name="sleep" value="good"><span>Good</span></label>
+          </div>
+        </div>
+        <div class="q" data-q="energy"><span id="q-energy">Energy right now</span>
+          <div class="seg" role="radiogroup" aria-labelledby="q-energy">
+            <label><input type="radio" name="energy" value="low"><span>Low</span></label>
+            <label><input type="radio" name="energy" value="ok"><span>OK</span></label>
+            <label><input type="radio" name="energy" value="high"><span>High</span></label>
+          </div>
+        </div>
+        <div class="q" data-q="mood"><span id="q-mood">Mood</span>
+          <div class="seg" role="radiogroup" aria-labelledby="q-mood">
+            <label><input type="radio" name="mood" value="tilted"><span>Frustrated</span></label>
+            <label><input type="radio" name="mood" value="neutral"><span>Neutral</span></label>
+            <label><input type="radio" name="mood" value="calm"><span>Calm</span></label>
+          </div>
+        </div>
+        <div class="q" data-q="focus"><span id="q-focus">Surroundings</span>
+          <div class="seg" role="radiogroup" aria-labelledby="q-focus">
+            <label><input type="radio" name="focus" value="distracted"><span>Distracted</span></label>
+            <label><input type="radio" name="focus" value="focused"><span>Quiet</span></label>
+          </div>
+        </div>
+        <div class="row-end">
+          <button type="button" class="btn ghost" id="t-cancel">Cancel</button>
+          <button type="button" class="btn primary" id="t-checkin-next">Next: reflex drill</button>
+        </div>
+      </div>
+
+      <div class="arena" id="t-arena" hidden>
+        <div class="board-wrap">
+          <div id="board" aria-label="Chessboard"></div>
+          <div class="board-msg" id="t-overlay" hidden></div>
+        </div>
+        <aside class="side panel" id="t-side" aria-live="polite"></aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- Verdict -->
+  <section id="v-result" class="view" hidden>
+    <div class="band verdict" id="r-band">
+      <div class="verdict-in">
+        <div class="dial big" id="r-dial"></div>
+        <div class="verdict-copy">
+          <p class="kicker" id="r-who"></p>
+          <h1 id="r-label">Verdict</h1>
+          <p id="r-summary"></p>
+        </div>
+      </div>
+    </div>
+    <div class="band paper">
+      <div class="grid2">
+        <section class="panel" id="r-parts"><h2>What went into it</h2><div id="r-bars"></div></section>
+        <section class="panel" id="r-why"><h2>Why, and what to do</h2><div id="r-reasons"></div></section>
+      </div>
+      <section class="panel" id="r-puzzles"><h2>Your puzzles</h2><div id="r-plist"></div></section>
+      <div class="actions">
+        <button type="button" class="btn primary" id="r-warm">Warm up with easier puzzles</button>
+        <button type="button" class="btn ghost" id="r-again">Check again</button>
+        <a class="btn ghost" href="#history">See history</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- History -->
+  <section id="v-history" class="view" hidden>
+    <div class="band hero slim">
+      <div class="hero-in col">
+        <h1>Your checks</h1>
+        <p class="lead">Each check is saved in this browser. When you play after a check, Elo Guard looks at those games, so over time you can see whether its verdicts held up for you.</p>
+      </div>
+    </div>
+    <div class="band paper">
+      <section class="panel" id="h-calib"></section>
+      <section class="panel" id="h-list"></section>
+      <div class="actions">
+        <button type="button" class="btn ghost" id="h-copy">Copy history as JSON</button>
+        <button type="button" class="btn ghost danger" id="h-clear">Delete all saved data</button>
+        <span class="fine" id="h-status" role="status"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- How it works -->
+  <section id="v-how" class="view" hidden>
+    <div class="band hero slim">
+      <div class="hero-in col">
+        <h1>How the verdict is made</h1>
+        <p class="lead">Five signals, each scored so that about 65 means a normal day for you. The weights change with the time control you are about to play, and a few hard stop rules can override everything.</p>
+      </div>
+    </div>
+    <div class="band paper prose">
+      <nav class="toc scroll" aria-label="On this page">
+        <a href="#how" data-jump="h-signals">Signals</a>
+        <a href="#how" data-jump="h-weights">Weights</a>
+        <a href="#how" data-jump="h-stops">Stop rules</a>
+        <a href="#how" data-jump="h-level">Puzzle level</a>
+        <a href="#how" data-jump="h-limits">Limits</a>
+        <a href="#how" data-jump="h-data">Data and privacy</a>
+      </nav>
+
+      <h2 id="h-signals">The five signals</h2>
+      <dl class="sig">
+        <dt>Tactics</dt>
+        <dd>Your puzzle results become today's tactical rating. A solve within the target time counts fully; a slow solve counts for less; a miss or timeout counts as zero. The rating is compared with your normal level: the starting estimate at first, then your own average once you have two checks in that time control. Until then, tactics and speed count half, because the starting level is only a rough estimate.</dd>
+        <dt>Speed</dt>
+        <dd>How long your solves took compared with a target time. The target grows with the length of the line and the difficulty of the puzzle, and is shorter for bullet and longer for rapid and classical.</dd>
+        <dt>Reflex</dt>
+        <dd>A go/no-go drill: tap white pieces, ignore black ones. Slower taps, missed pieces and tapping black pieces all lower the score. The idea is that tiredness and tilt tend to show up as slower, more impulsive taps. Until you have two checks it is compared with a rough starting value of 650 ms and counts half.</dd>
+        <dt>Form</dt>
+        <dd>Read from your recent rated games in the chosen time control: losing streaks, today's rating change, how long you've been playing, time since your last game and a recent slump. With 30+ games it also finds your personal patterns, such as how you score right after losses, deep into a session or late at night. These are shown as score above or below expectation, which accounts for opponent ratings. A pattern only affects the verdict with 25+ games behind it, and even then it's best read as a hint.</dd>
+        <dt>Check-in</dt>
+        <dd>Sleep, energy, mood and surroundings. It's quick and subjective, so it carries the least weight.</dd>
+      </dl>
+
+      <h2 id="h-weights">Weights by time control</h2>
+      <div class="scroll"><table class="wt" id="how-weights"></table></div>
+      <p>Overall score: 60 or more means <b>play rated</b>, 50 to 59 means <b>warm up first</b>, 38 to 49 means <b>play casual today</b>, and below 38 means <b>rest</b>.</p>
+
+      <h2 id="h-stops">Stop rules</h2>
+      <p>Hitting your daily stop-loss (35 points in blitz by default) or losing three games in a row in the last few hours caps the score at 37, whatever the puzzles say. Feeling frustrated after two straight losses does the same. You can change both limits for each time control on the player page.</p>
+
+      <h2 id="h-level">How the puzzle level is chosen</h2>
+      <p>Puzzle ratings and game ratings are different scales, and Chess.com and Lichess ratings differ too. There is no exact conversion. Elo Guard starts from a rough estimate: about your Lichess-blitz-equivalent rating × 0.85 + 520, so 1500 Lichess blitz gives puzzles around 1800. It then serves a ladder from about 400 points below that to 150 above. After two checks, your own average tactical rating replaces the estimate, so the level and the verdict both calibrate to you.</p>
+
+      <h2 id="h-limits">Limits worth knowing</h2>
+      <ul>
+        <li>Six puzzles is a small sample. One lucky or unlucky puzzle moves the tactics score, which is why the verdict combines several signals.</li>
+        <li>The weights and thresholds are sensible defaults, not research results. The History page shows how your results after each verdict actually went, so you can judge it on your own games.</li>
+        <li>The estimated rating effect on the verdict screen is a rough heuristic, labelled as such.</li>
+        <li>The reflex drill's 1.1-second window and 650 ms starting value are educated guesses that haven't been checked across different mice and touchscreens. Your own baseline replaces the starting value after two checks.</li>
+        <li>Chess.com can take a few minutes to publish a finished game, so a game you just played may be missing.</li>
+      </ul>
+
+      <h2 id="h-data">Data and privacy</h2>
+      <p>Everything runs in your browser. Elo Guard calls the <a href="https://lichess.org/api" rel="noopener">Lichess API</a>, the <a href="https://www.chess.com/news/view/published-data-api" rel="noopener">Chess.com Published-Data API</a> and the <a href="https://database.lichess.org/#puzzles" rel="noopener">Lichess puzzle database</a> (public domain) through the <a href="https://huggingface.co/datasets/Lichess/chess-puzzles" rel="noopener">Hugging Face dataset viewer</a>. No account or login is needed. Your checks, preferences and stop rules are stored only in this browser's local storage, and you can delete them on the History page.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot-in">
+    <p><b>Elo Guard</b> is an independent tool. It isn't affiliated with Lichess or Chess.com.</p>
+    <p>Data: Lichess API, Chess.com Published-Data API, Lichess puzzle database (CC0). Move rules by <a href="https://github.com/jhlywa/chess.js" rel="noopener">chess.js</a> (BSD-2). Pieces by Colin M.L. Burnett (BSD/GPL/GFDL).</p>
+  </div>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js" integrity="sha384-aH7F59TKSh8OEAivbclch9UUnWn/Uy8AQlYYKzpVaQkAp8W6IF2VocW/knEeRwT0" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script>window.Chess || document.write('<script src="https://cdn.jsdelivr.net/npm/chess.js@0.10.3/chess.js" integrity="sha384-2D/YG6ZVRMpAIE2PL+zjrxBjvzCSytPKkNUB1Ut84ncxjOuTSrkoO66SGAKjsec3" crossorigin="anonymous"><\/script>');</script>
+<script src="js/pieces.js"></script>
+<script src="js/board.js"></script>
+<script src="js/store.js"></script>
+<script src="js/analysis.js"></script>
+<script src="js/scoring.js"></script>
+<script src="js/api.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,363 @@
+/* Elo Guard — data sources.
+ * Lichess API (lichess.org/api), Chess.com Published-Data API (api.chess.com/pub)
+ * and the Lichess puzzle database (CC0) through the Hugging Face dataset viewer API.
+ * Everything runs in the visitor's browser; all three send CORS headers. */
+(function (root) {
+  'use strict';
+  var EG = (root.EG = root.EG || {});
+
+  /* One request at a time per host: Lichess asks for it, Chess.com rate-limits parallel bursts. */
+  var queues = {};
+  function queued(host, fn) {
+    var run = (queues[host] || Promise.resolve()).then(fn, fn);
+    queues[host] = run.catch(function () {});
+    return run;
+  }
+
+  function apiError(kind, message, status) {
+    var e = new Error(message);
+    e.kind = kind;
+    e.status = status || 0;
+    return e;
+  }
+
+  function request(url, opts) {
+    opts = opts || {};
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, opts.timeout || 15000) : null;
+    return fetch(url, { headers: opts.headers || { Accept: 'application/json' }, signal: ctrl ? ctrl.signal : undefined })
+      .then(function (r) {
+        if (timer) clearTimeout(timer);
+        if (r.status === 404) throw apiError('notfound', 'Not found', 404);
+        if (r.status === 410) throw apiError('notfound', 'Gone', 410);
+        if (r.status === 429) throw apiError('ratelimit', 'Too many requests', 429);
+        if (!r.ok) throw apiError('http', 'HTTP ' + r.status, r.status);
+        return r;
+      }, function (err) {
+        if (timer) clearTimeout(timer);
+        throw apiError(err && err.name === 'AbortError' ? 'timeout' : 'network', (err && err.message) || 'Network error');
+      });
+  }
+  function getJSON(url, opts) {
+    return request(url, opts).then(function (r) { return r.json(); });
+  }
+
+  /* ---------------- Lichess ---------------- */
+  var LI = 'https://lichess.org';
+  var LI_PERF = { bullet: 'bullet', blitz: 'blitz', rapid: 'rapid', classical: 'classical' };
+
+  function lichessAccount(username) {
+    return queued('lichess', function () {
+      return getJSON(LI + '/api/user/' + encodeURIComponent(username));
+    }).then(function (u) {
+      if (!u || u.disabled) throw apiError('closed', 'This Lichess account is closed.');
+      var perfs = u.perfs || {}, ratings = {};
+      Object.keys(LI_PERF).forEach(function (tc) {
+        var p = perfs[LI_PERF[tc]];
+        if (p && p.games > 0) {
+          ratings[tc] = { rating: p.rating, games: p.games, rd: p.rd, prov: !!p.prov, prog: p.prog || 0, asOf: null };
+        }
+      });
+      return {
+        platform: 'lichess',
+        id: u.id,
+        username: u.username,
+        title: u.title || null,
+        url: LI + '/@/' + encodeURIComponent(u.username),
+        avatar: null,
+        seenAt: u.seenAt || null,
+        flagged: !!u.tosViolation,
+        ratings: ratings,
+        puzzle: perfs.puzzle && perfs.puzzle.games ? { rating: perfs.puzzle.rating, games: perfs.puzzle.games } : null,
+        fetchedAt: Date.now()
+      };
+    });
+  }
+
+  var LI_SKIP = { created: 1, started: 1, aborted: 1, noStart: 1, unknownFinish: 1 };
+  function normLichess(g, uid) {
+    if (!g || !g.players || LI_SKIP[g.status] || g.variant !== 'standard') return null;
+    var w = g.players.white || {}, b = g.players.black || {};
+    var color = w.user && w.user.id === uid ? 'white' : b.user && b.user.id === uid ? 'black' : null;
+    if (!color) return null;
+    var me = g.players[color], op = g.players[color === 'white' ? 'black' : 'white'];
+    if (typeof me.rating !== 'number') return null;
+    var score = g.winner ? (g.winner === color ? 1 : 0) : 0.5;
+    var diff = typeof me.ratingDiff === 'number' ? me.ratingDiff : null;
+    return {
+      id: g.id,
+      url: LI + '/' + g.id + (color === 'black' ? '/black' : ''),
+      start: g.createdAt || null,
+      end: g.lastMoveAt || g.createdAt,
+      color: color,
+      score: score,
+      before: me.rating,
+      diff: diff,
+      after: me.rating + (diff || 0),
+      opp: typeof op.rating === 'number' ? op.rating : me.rating,
+      oppName: op.user ? op.user.name : op.aiLevel ? 'Stockfish ' + op.aiLevel : 'Anonymous',
+      result: g.status
+    };
+  }
+
+  // Streams ndjson so the page can update as games arrive (the export is throttled to ~25 games/s).
+  function lichessGames(username, tc, opts) {
+    opts = opts || {};
+    var uid = username.toLowerCase();
+    var url = LI + '/api/games/user/' + encodeURIComponent(username) +
+      '?max=' + (opts.max || 40) + '&rated=true&perfType=' + LI_PERF[tc] + '&moves=false&tags=false&finished=true' +
+      (opts.until ? '&until=' + opts.until : '');
+    return queued('lichess', function () {
+      return request(url, { headers: { Accept: 'application/x-ndjson' }, timeout: 60000 }).then(function (r) {
+        var games = [];
+        function handle(line) {
+          line = line.trim();
+          if (!line) return;
+          var g;
+          try { g = JSON.parse(line); } catch (e) { return; }
+          var n = normLichess(g, uid);
+          if (n) { games.push(n); if (opts.onGame) opts.onGame(n, games.length); }
+        }
+        if (!r.body || !r.body.getReader || typeof TextDecoder === 'undefined') {
+          return r.text().then(function (t) { t.split('\n').forEach(handle); return games; });
+        }
+        var reader = r.body.getReader(), dec = new TextDecoder(), buf = '';
+        function pump() {
+          return reader.read().then(function (res) {
+            if (res.done) { handle(buf); return games; }
+            buf += dec.decode(res.value, { stream: true });
+            var lines = buf.split('\n');
+            buf = lines.pop();
+            lines.forEach(handle);
+            return pump();
+          });
+        }
+        return pump();
+      });
+    });
+  }
+
+  /* ---------------- Chess.com ---------------- */
+  var CC = 'https://api.chess.com/pub/player/';
+  var CC_TC = { bullet: 'chess_bullet', blitz: 'chess_blitz', rapid: 'chess_rapid' };
+  var CC_DRAWS = { agreed: 1, repetition: 1, stalemate: 1, insufficient: 1, '50move': 1, timevsinsufficient: 1 };
+
+  function chesscomAccount(username) {
+    var u = encodeURIComponent(username.toLowerCase());
+    var profile;
+    return queued('chesscom', function () { return getJSON(CC + u); })
+      .then(function (p) {
+        profile = p;
+        return queued('chesscom', function () { return getJSON(CC + u + '/stats'); });
+      })
+      .then(function (s) {
+        var ratings = {};
+        Object.keys(CC_TC).forEach(function (tc) {
+          var x = s[CC_TC[tc]];
+          if (x && x.last && typeof x.last.rating === 'number') {
+            var rec = x.record || {};
+            ratings[tc] = {
+              rating: x.last.rating,
+              rd: x.last.rd,
+              prov: typeof x.last.rd === 'number' && x.last.rd >= 110,
+              games: (rec.win || 0) + (rec.loss || 0) + (rec.draw || 0),
+              asOf: x.last.date ? x.last.date * 1000 : null,
+              best: x.best ? x.best.rating : null
+            };
+          }
+        });
+        var display = profile.username || username;
+        if (profile.url) {
+          var seg = String(profile.url).split('/').pop();
+          if (seg && seg.toLowerCase() === display.toLowerCase()) display = decodeURIComponent(seg);
+        }
+        var status = String(profile.status || '');
+        return {
+          platform: 'chesscom',
+          id: (profile.username || username).toLowerCase(),
+          username: display,
+          title: profile.title || null,
+          url: 'https://www.chess.com/member/' + encodeURIComponent(display),
+          avatar: typeof profile.avatar === 'string' && profile.avatar.indexOf('https://') === 0 ? profile.avatar : null,
+          seenAt: profile.last_online ? profile.last_online * 1000 : null,
+          flagged: status.indexOf('closed') === 0,
+          ratings: ratings,
+          puzzle: null,
+          fetchedAt: Date.now()
+        };
+      });
+  }
+
+  // Chess.com archive ratings are post-game, so the change for each game is the
+  // difference from the previous rated game in the same time class.
+  function normChesscom(raw, uid) {
+    raw.sort(function (a, b) { return a.end_time - b.end_time; });
+    var out = [], prevAfter = null;
+    raw.forEach(function (g) {
+      var color = g.white && String(g.white.username).toLowerCase() === uid ? 'white'
+        : g.black && String(g.black.username).toLowerCase() === uid ? 'black' : null;
+      if (!color) return;
+      var me = g[color], op = g[color === 'white' ? 'black' : 'white'];
+      var after = me.rating;
+      var diff = prevAfter == null ? null : after - prevAfter;
+      out.push({
+        id: g.uuid || g.url,
+        url: /^https:\/\/www\.chess\.com\//.test(g.url) ? g.url : 'https://www.chess.com/member/' + encodeURIComponent(uid),
+        start: g.start_time ? g.start_time * 1000 : null,
+        end: g.end_time * 1000,
+        color: color,
+        score: me.result === 'win' ? 1 : CC_DRAWS[me.result] ? 0.5 : 0,
+        before: prevAfter == null ? after : prevAfter,
+        diff: diff,
+        after: after,
+        opp: op.rating + (diff || 0),
+        oppName: op.username,
+        result: me.result === 'win' ? op.result : me.result
+      });
+      prevAfter = after;
+    });
+    return out;
+  }
+
+  function chesscomGames(username, tc, opts) {
+    opts = opts || {};
+    var uid = username.toLowerCase();
+    var want = opts.want || 120, maxMonths = opts.maxMonths || 3;
+    return queued('chesscom', function () {
+      return getJSON(CC + encodeURIComponent(uid) + '/games/archives');
+    }).then(function (a) {
+      var months = (a.archives || []).slice().reverse();
+      var raw = [], i = 0;
+      // Early in a month, also read the previous one so a session that started last month is complete.
+      var minMonths = new Date().getUTCDate() <= 2 ? 2 : 1;
+      function next() {
+        if (i >= months.length || i >= maxMonths || (raw.length >= want && i >= minMonths)) return normChesscom(raw, uid);
+        var url = months[i++];
+        if (url.indexOf('https://api.chess.com/') !== 0) return next();
+        return queued('chesscom', function () { return getJSON(url, { timeout: 30000 }); }).then(function (m) {
+          (m.games || []).forEach(function (g) {
+            if (g.rules === 'chess' && g.rated && g.time_class === tc && g.end_time) raw.push(g);
+          });
+          if (opts.onProgress) opts.onProgress(raw.length);
+          return next();
+        });
+      }
+      return next();
+    });
+  }
+
+  /* ---------------- Puzzles ---------------- */
+  var HF = 'https://datasets-server.huggingface.co/filter?dataset=Lichess/chess-puzzles&config=default&split=train';
+
+  function normHF(row) {
+    if (!row || !row.FEN || !row.Moves) return null;
+    var moves = String(row.Moves).trim().split(/\s+/);
+    if (moves.length < 2) return null;
+    var themes = Array.isArray(row.Themes) ? row.Themes : String(row.Themes || '').split(/\s+/).filter(Boolean);
+    return {
+      id: String(row.PuzzleId),
+      fen: row.FEN,
+      pre: moves[0],           // opponent's move that sets up the puzzle
+      last: null,
+      solution: moves.slice(1), // solver, reply, solver, ...
+      rating: +row.Rating,
+      themes: themes,
+      url: LI + '/training/' + encodeURIComponent(row.PuzzleId)
+    };
+  }
+
+  function hfPool(lo, hi) {
+    var where = '"Rating">=' + lo + ' AND "Rating"<=' + hi + ' AND "Popularity">=80 AND "NbPlays">=400 AND "RatingDeviation"<=95';
+    var base = HF + '&where=' + encodeURIComponent(where);
+    return getJSON(base + '&offset=0&length=1', { timeout: 9000 }).then(function (j) {
+      var total = j.num_rows_total || 0;
+      if (total < 12) throw apiError('empty', 'Not enough puzzles in range');
+      var len = Math.min(100, total);
+      var off = Math.floor(Math.random() * Math.max(1, total - len));
+      return getJSON(base + '&offset=' + off + '&length=' + len, { timeout: 9000 });
+    }).then(function (j) {
+      return (j.rows || []).map(function (r) { return normHF(r.row); }).filter(Boolean);
+    });
+  }
+
+  function normLichessPuzzle(x) {
+    var p = x && x.puzzle, g = x && x.game;
+    if (!p || !p.solution || !p.solution.length) return null;
+    var fen = p.fen, last = p.lastMove || null;
+    if (!fen && g && g.pgn && root.Chess) {
+      var c = new root.Chess();
+      var ok = String(g.pgn).trim().split(/\s+/).every(function (san) { return !!c.move(san, { sloppy: true }); });
+      if (!ok) return null;
+      fen = c.fen();
+      var h = c.history({ verbose: true }).pop();
+      if (h && !last) last = h.from + h.to;
+    }
+    if (!fen) return null;
+    return {
+      id: p.id, fen: fen, pre: null, last: last, solution: p.solution.slice(),
+      rating: p.rating, themes: p.themes || [], url: LI + '/training/' + encodeURIComponent(p.id)
+    };
+  }
+
+  function lichessPool(mu, n) {
+    var d = mu < 1050 ? 'easiest' : mu < 1350 ? 'easier' : mu < 1650 ? 'normal' : mu < 1950 ? 'harder' : 'hardest';
+    return queued('lichess', function () {
+      return getJSON(LI + '/api/puzzle/batch/mix?nb=' + Math.min(50, Math.max(15, n * 3)) + '&difficulty=' + d, { timeout: 12000 });
+    }).then(function (j) { return (j.puzzles || []).map(normLichessPuzzle).filter(Boolean); });
+  }
+
+  function solverMoves(p) { return Math.ceil(p.solution.length / 2); }
+
+  // For each target rating take the closest unused puzzle, discouraging long lines.
+  function pick(pool, targets) {
+    var used = {}, out = [];
+    targets.forEach(function (t) {
+      var best = null, bestCost = Infinity;
+      pool.forEach(function (p) {
+        if (used[p.id]) return;
+        var k = solverMoves(p);
+        var cost = Math.abs(p.rating - t) + (k > 3 ? 140 * (k - 3) : 0);
+        if (cost < bestCost) { bestCost = cost; best = p; }
+      });
+      if (best) { used[best.id] = true; out.push(best); }
+    });
+    return out.sort(function (a, b) { return a.rating - b.rating; });
+  }
+
+  // Ratings for an easy-to-hard ladder around mu.
+  function ladder(mu, n, from, to) {
+    from = from == null ? -300 : from;
+    to = to == null ? 250 : to;
+    var out = [];
+    for (var i = 0; i < n; i++) out.push(Math.round(mu + from + ((to - from) * i) / Math.max(1, n - 1)));
+    return out;
+  }
+
+  function puzzles(mu, n, spread) {
+    var targets = ladder(mu, n, spread && spread[0], spread && spread[1]);
+    var lo = Math.max(300, targets[0] - 70), hi = Math.min(3300, targets[targets.length - 1] + 70);
+    if (hi - lo < 200) { lo = Math.max(300, lo - 100); hi = Math.min(3300, hi + 100); }
+    return hfPool(lo, hi).then(function (pool) {
+      if (pool.length < n) throw apiError('empty', 'Not enough puzzles');
+      return { list: pick(pool, targets), source: 'Lichess puzzle database' };
+    }).catch(function () {
+      return lichessPool(mu, n).then(function (pool) {
+        if (pool.length < n) throw apiError('empty', 'Could not load puzzles');
+        return { list: pick(pool, targets), source: 'Lichess puzzle API' };
+      });
+    });
+  }
+
+  /* ---------------- public ---------------- */
+  EG.api = {
+    account: function (platform, username) {
+      return platform === 'lichess' ? lichessAccount(username) : chesscomAccount(username);
+    },
+    games: function (platform, username, tc, opts) {
+      return platform === 'lichess' ? lichessGames(username, tc, opts) : chesscomGames(username, tc, opts);
+    },
+    puzzles: puzzles,
+    ladder: ladder,
+    _norm: { lichess: normLichess, chesscom: normChesscom, hf: normHF, lichessPuzzle: normLichessPuzzle }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
