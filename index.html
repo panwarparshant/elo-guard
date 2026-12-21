@@ -129,7 +129,66 @@
           </section>
         </div>
       </div>
+      <section class="panel" id="p-games">
+        <h2>Recent games</h2>
+        <div id="p-acc"></div>
+        <div id="p-games-list"></div>
+        <div class="games-foot">
+          <button type="button" class="btn ghost" id="p-analyse">Analyse my last 5 games</button>
+          <span class="fine" id="p-analyse-status" role="status"></span>
+        </div>
+      </section>
       <section class="panel" id="p-patterns"></section>
+    </div>
+  </section>
+
+  <!-- Game review -->
+  <section id="v-review" class="view" hidden>
+    <div class="band hero slim" id="rv-head">
+      <div class="hero-in col">
+        <p class="kicker" id="rv-kicker">Game review</p>
+        <h1 id="rv-title">Game review</h1>
+        <p class="rv-meta" id="rv-meta"></p>
+        <div class="rv-players" id="rv-players"></div>
+      </div>
+    </div>
+    <div class="band paper" id="rv-body">
+      <div class="rv-progress panel" id="rv-progress" hidden>
+        <div class="meter-h"><span id="rv-progress-t">Starting the engine…</span><button type="button" class="linkish" id="rv-cancel">Stop</button></div>
+        <div class="bar"><i id="rv-progress-bar"></i></div>
+      </div>
+      <div class="rv-grid">
+        <div class="rv-boardcol">
+          <div class="rv-boardwrap">
+            <div class="evalbar" id="rv-evalbar" aria-hidden="true"><i></i><span></span></div>
+            <div id="rv-board" aria-label="Game position"></div>
+          </div>
+          <div class="rv-nav">
+            <button type="button" class="btn ghost" id="rv-first" aria-label="First move"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 5h2v14H6zM19 5v14l-10-7z" fill="currentColor"/></svg></button>
+            <button type="button" class="btn ghost" id="rv-prev" aria-label="Previous move"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M16 5v14L6 12z" fill="currentColor"/></svg></button>
+            <button type="button" class="btn ghost" id="rv-next" aria-label="Next move"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l10-7z" fill="currentColor"/></svg></button>
+            <button type="button" class="btn ghost" id="rv-last" aria-label="Last move"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M16 5h2v14h-2zM5 5v14l10-7z" fill="currentColor"/></svg></button>
+            <button type="button" class="btn ghost" id="rv-flip">Flip board</button>
+          </div>
+        </div>
+        <aside class="panel rv-side">
+          <div class="rv-comment" id="rv-comment" aria-live="polite"></div>
+          <ol class="rv-moves" id="rv-moves"></ol>
+        </aside>
+      </div>
+      <section class="panel">
+        <h2>How the game went</h2>
+        <div class="rv-graph" id="rv-graph"></div>
+        <p class="fine" id="rv-source"></p>
+      </section>
+      <section class="panel" id="rv-moments-panel"><h2>Your key moments</h2><div id="rv-moments"></div></section>
+    </div>
+    <div class="band paper" id="rv-empty" hidden>
+      <section class="panel g-empty">
+        <h2>No game open</h2>
+        <p>Pick a game from the Recent games list on a player page to review it move by move.</p>
+        <a class="btn primary" href="#check">Go to the player page</a>
+      </section>
     </div>
   </section>
 
@@ -286,6 +345,7 @@
         <a href="#how" data-jump="h-weights">Weights</a>
         <a href="#how" data-jump="h-stops">Stop rules</a>
         <a href="#how" data-jump="h-guard">Session guard</a>
+        <a href="#how" data-jump="h-review">Game review</a>
         <a href="#how" data-jump="h-level">Puzzle level</a>
         <a href="#how" data-jump="h-limits">Limits</a>
         <a href="#how" data-jump="h-data">Data and privacy</a>
@@ -300,7 +360,7 @@
         <dt>Reflex</dt>
         <dd>A go/no-go drill: tap white pieces, ignore black ones. Slower taps, missed pieces and tapping black pieces all lower the score. The idea is that tiredness and tilt tend to show up as slower, more impulsive taps. Until you have two checks it is compared with a rough starting value of 650 ms and counts half.</dd>
         <dt>Form</dt>
-        <dd>Read from your recent rated games in the chosen time control: losing streaks, today's rating change, how long you've been playing, time since your last game and a recent slump. With 30+ games it also finds your personal patterns, such as how you score right after losses, deep into a session or late at night. These are shown as score above or below expectation, which accounts for opponent ratings. A pattern only affects the verdict with 25+ games behind it, and even then it's best read as a hint.</dd>
+        <dd>Read from your recent rated games in the chosen time control: losing streaks, today's rating change, how long you've been playing, time since your last game, a recent slump, and accuracy today against your usual (see Game review below). With 30+ games it also finds your personal patterns, such as how you score right after losses, deep into a session or late at night. These are shown as score above or below expectation, which accounts for opponent ratings. A pattern only affects the verdict with 25+ games behind it, and even then it's best read as a hint.</dd>
         <dt>Check-in</dt>
         <dd>Sleep, energy, mood and surroundings. It's quick and subjective, so it carries the least weight.</dd>
       </dl>
@@ -327,6 +387,11 @@
       </ul>
       <p>Each alert plays a short sound (if on) and sends a browser notification (if you allow it). It also changes the tab title and icon, orange for careful and red for stop, to show the reason. The guard only works while this page stays open. It can sit in a background tab, but phones usually pause background pages, so a computer works best. Some desktop browsers also put long-idle tabs to sleep, especially in battery-saver mode. If yours does, keep the tab visible or exempt this site. If the guard can't read your games three times in a row, it tells you, so you never play on thinking you're covered. Chess.com publishes finished games after a short delay, so its alerts can lag by a few minutes. If you reload the page, the site offers to resume the guard.</p>
 
+      <h2 id="h-review">Game review and accuracy</h2>
+      <p>Open any game from Recent games on a player page. If Lichess has already analysed it, the review uses Lichess's own evaluations and appears instantly. Otherwise <a href="https://github.com/nmrugg/stockfish.js" rel="noopener">Stockfish 18 Lite</a> runs in your browser and evaluates every position at depth 14: 2 to 8 seconds a game on a laptop, longer on a phone. The 7 MB engine downloads the first time you review a game, then comes from your browser's cache.</p>
+      <p>Accuracy and move labels use the method Lichess publishes (<a href="https://lichess.org/page/accuracy" rel="noopener">lichess.org/page/accuracy</a>). Winning chances come from the evaluation, and each move's accuracy from how much it lowered your winning chances. Game accuracy combines a volatility-weighted mean with a harmonic mean. A drop of 5, 10 or 15 points in winning chances makes a move an inaccuracy (?!), a mistake (?) or a blunder (??). Best, excellent, good, book and forced are Elo Guard's own labels. Given Lichess's own evaluations, these figures land within about a point of Lichess's, and the counts match or are off by one. On games Lichess hasn't analysed, the in-browser engine does the evaluating, and its accuracy reads higher: by 4 points on average on 6 test games (from −0.3 to +9.8). In sharp positions its evaluations were often less than half the size of Lichess's.</p>
+      <p>Chess.com computes its accuracy differently and doesn't publish how, so its number is shown next to Elo Guard's, never mixed in. Elo Guard's usually reads higher: by 10 points on average on 9 games from three Chess.com players rated 1200 to 1430 (from −0.5 to +21). Because the scales differ, your form only compares accuracy within one source: whichever scored more of today's games, or else more of your latest 20. Only today's games can lower your verdict, and only a little. The session guard never alerts on accuracy.</p>
+
       <h2 id="h-level">How the puzzle level is chosen</h2>
       <p>Puzzle ratings and game ratings are different scales, and Chess.com and Lichess ratings differ too. There is no exact conversion. Elo Guard starts from a rough estimate: about your Lichess-blitz-equivalent rating × 0.85 + 520, so 1500 Lichess blitz gives puzzles around 1800. It then serves a ladder from about 400 points below that to 150 above. After two checks, your own average tactical rating replaces the estimate, so the level and the verdict both calibrate to you.</p>
 
@@ -340,7 +405,7 @@
       </ul>
 
       <h2 id="h-data">Data and privacy</h2>
-      <p>Everything runs in your browser. Elo Guard calls the <a href="https://lichess.org/api" rel="noopener">Lichess API</a>, the <a href="https://www.chess.com/news/view/published-data-api" rel="noopener">Chess.com Published-Data API</a> and the <a href="https://database.lichess.org/#puzzles" rel="noopener">Lichess puzzle database</a> (public domain) through the <a href="https://huggingface.co/datasets/Lichess/chess-puzzles" rel="noopener">Hugging Face dataset viewer</a>. No account or login is needed. Your checks, preferences and stop rules are stored only in this browser's local storage, and you can delete them on the History page.</p>
+      <p>Everything runs in your browser. Elo Guard calls the <a href="https://lichess.org/api" rel="noopener">Lichess API</a>, the <a href="https://www.chess.com/news/view/published-data-api" rel="noopener">Chess.com Published-Data API</a> and the <a href="https://database.lichess.org/#puzzles" rel="noopener">Lichess puzzle database</a> (public domain) through the <a href="https://huggingface.co/datasets/Lichess/chess-puzzles" rel="noopener">Hugging Face dataset viewer</a>. For game reviews it downloads the Stockfish.js engine from unpkg.com the first time, and the engine then runs entirely on your device. No account or login is needed. Your checks, preferences, stop rules and finished reviews are stored only in this browser's local storage, and you can delete them on the History page.</p>
     </div>
   </section>
 </main>
@@ -348,7 +413,7 @@
 <footer class="foot">
   <div class="foot-in">
     <p><b>Elo Guard</b> is an independent tool. It isn't affiliated with Lichess or Chess.com.</p>
-    <p>Data: Lichess API, Chess.com Published-Data API, Lichess puzzle database (CC0). Move rules by <a href="https://github.com/jhlywa/chess.js" rel="noopener">chess.js</a> (BSD-2). Pieces by Colin M.L. Burnett (BSD/GPL/GFDL).</p>
+    <p>Data: Lichess API, Chess.com Published-Data API, Lichess puzzle database (CC0). Move rules by <a href="https://github.com/jhlywa/chess.js" rel="noopener">chess.js</a> (BSD-2). Pieces by Colin M.L. Burnett (BSD/GPL/GFDL). Game reviews by <a href="https://github.com/nmrugg/stockfish.js" rel="noopener">Stockfish.js</a> (GPLv3, source on GitHub), running in your browser.</p>
   </div>
 </footer>
 
@@ -361,6 +426,8 @@
 <script src="js/scoring.js"></script>
 <script src="js/api.js"></script>
 <script src="js/guard.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/review.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

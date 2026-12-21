@@ -96,7 +96,11 @@
       after: me.rating + (diff || 0),
       opp: typeof op.rating === 'number' ? op.rating : me.rating,
       oppName: op.user ? op.user.name : op.aiLevel ? 'Stockfish ' + op.aiLevel : 'Anonymous',
-      result: g.status
+      result: g.status,
+      // Accuracy only exists for games someone asked Lichess to analyse.
+      acc: me.analysis && typeof me.analysis.accuracy === 'number' ? me.analysis.accuracy : null,
+      oppAcc: op.analysis && typeof op.analysis.accuracy === 'number' ? op.analysis.accuracy : null,
+      clock: g.clock ? Math.round(g.clock.initial / 60 * 10) / 10 + '+' + g.clock.increment : null
     };
   }
 
@@ -105,7 +109,7 @@
     opts = opts || {};
     var uid = username.toLowerCase();
     var url = LI + '/api/games/user/' + encodeURIComponent(username) +
-      '?max=' + (opts.max || 40) + '&rated=true&perfType=' + LI_PERF[tc] + '&moves=false&tags=false&finished=true' +
+      '?max=' + (opts.max || 40) + '&rated=true&perfType=' + LI_PERF[tc] + '&moves=false&tags=false&finished=true&accuracy=true' +
       (opts.until ? '&until=' + opts.until : '') + (opts.since ? '&since=' + opts.since : '');
     return queued('lichess', function () {
       return request(url, { headers: { Accept: 'application/x-ndjson' }, timeout: 60000 }).then(function (r) {
@@ -212,11 +216,19 @@
         after: after,
         opp: op.rating + (diff || 0),
         oppName: op.username,
-        result: me.result === 'win' ? op.result : me.result
+        result: me.result === 'win' ? op.result : me.result,
+        acc: g.accuracies && typeof g.accuracies[color] === 'number' ? g.accuracies[color] : null,
+        oppAcc: g.accuracies && typeof g.accuracies[color === 'white' ? 'black' : 'white'] === 'number' ? g.accuracies[color === 'white' ? 'black' : 'white'] : null,
+        clock: ccClock(g.time_control),
+        pgn: typeof g.pgn === 'string' ? g.pgn : null // kept in memory for the game review
       });
       prevAfter = after;
     });
     return out;
+  }
+  function ccClock(tc) {
+    var m = /^(\d+)(?:\+(\d+))?$/.exec(String(tc || ''));
+    return m ? Math.round(+m[1] / 60 * 10) / 10 + '+' + (m[2] || 0) : null;
   }
 
   function chesscomGames(username, tc, opts) {
@@ -364,8 +376,53 @@
     });
   }
 
+  /* Everything a game review needs: moves, clocks, both players, the opening and, when the site has
+   * them, its accuracy figures and (Lichess) its own per-move evaluations. */
+  function pgnTag(pgn, tag) {
+    var m = new RegExp('\\[' + tag + ' "([^"]*)"\\]').exec(pgn || '');
+    return m ? m[1] : null;
+  }
+  function gameDetail(platform, game, username) {
+    if (platform === 'lichess') {
+      return queued('lichess', function () {
+        return getJSON(LI + '/game/export/' + encodeURIComponent(game.id) + '?moves=true&clocks=true&evals=true&accuracy=true&opening=true', { timeout: 20000 });
+      }).then(function (j) {
+        var sans = String(j.moves || '').trim().split(/\s+/).filter(Boolean);
+        var clocks = Array.isArray(j.clocks) ? j.clocks : [];
+        function player(c) {
+          var p = (j.players || {})[c] || {};
+          return { name: p.user ? p.user.name : p.aiLevel ? 'Stockfish ' + p.aiLevel : 'Anonymous', rating: p.rating || null, acc: p.analysis && typeof p.analysis.accuracy === 'number' ? p.analysis.accuracy : null };
+        }
+        return {
+          moves: sans.map(function (san, i) { return { san: san, clock: typeof clocks[i] === 'number' ? clocks[i] / 100 : null }; }),
+          server: Array.isArray(j.analysis) && j.analysis.length ? j.analysis : null,
+          opening: j.opening ? { name: j.opening.name, ply: j.opening.ply || 0 } : null,
+          white: player('white'), black: player('black'),
+          winner: j.winner || null, status: j.status, siteName: 'Lichess',
+          initialFen: j.initialFen || null
+        };
+      });
+    }
+    var pgn = game.pgn || '';
+    var eco = pgnTag(pgn, 'ECOUrl');
+    var opening = eco ? decodeURIComponent(eco.split('/').pop()).replace(/-/g, ' ').replace(/\.\.\./g, '…') : null;
+    var w = pgnTag(pgn, 'White'), b = pgnTag(pgn, 'Black'), result = pgnTag(pgn, 'Result');
+    var mineWhite = game.color === 'white';
+    return Promise.resolve({
+      moves: EG.review.parsePgn(pgn),
+      server: null,
+      opening: opening ? { name: opening, ply: 0 } : null,
+      white: { name: w || (mineWhite ? username : game.oppName), rating: +pgnTag(pgn, 'WhiteElo') || null, acc: mineWhite ? game.acc : game.oppAcc },
+      black: { name: b || (mineWhite ? game.oppName : username), rating: +pgnTag(pgn, 'BlackElo') || null, acc: mineWhite ? game.oppAcc : game.acc },
+      winner: result === '1-0' ? 'white' : result === '0-1' ? 'black' : null,
+      status: pgnTag(pgn, 'Termination'), siteName: 'Chess.com',
+      initialFen: pgnTag(pgn, 'SetUp') === '1' ? pgnTag(pgn, 'FEN') : null
+    });
+  }
+
   /* ---------------- public ---------------- */
   EG.api = {
+    gameDetail: gameDetail,
     account: function (platform, username) {
       return platform === 'lichess' ? lichessAccount(username) : chesscomAccount(username);
     },

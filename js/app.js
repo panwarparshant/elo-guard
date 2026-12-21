@@ -69,7 +69,7 @@
   }
 
   /* ---------------- views & routing ---------------- */
-  var VIEWS = ['home', 'profile', 'test', 'result', 'guard', 'history', 'how'];
+  var VIEWS = ['home', 'profile', 'test', 'result', 'guard', 'review', 'history', 'how'];
   var ticker = null;
   function show(v) {
     VIEWS.forEach(function (x) { $('v-' + x).hidden = x !== v; });
@@ -90,9 +90,10 @@
   }
   function route() {
     var h = location.hash.slice(1);
-    if (h === 'history' || h === 'how' || h === 'guard') {
+    if (h !== 'review') pauseReview(); // the engine stops when you leave a review; it resumes when you return
+    if (h === 'history' || h === 'how' || h === 'guard' || h === 'review') {
       if (state.view === 'test') abortCheck();
-      if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else renderGuard();
+      if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else if (h === 'guard') renderGuard(); else renderReview();
       show(h);
       root.scrollTo(0, 0);
       return;
@@ -198,8 +199,20 @@
   function analysisFor(tc) {
     var acc = state.account, g = state.games[tc];
     if (!acc || !g || (!g.done && !g.list.length)) return null;
-    var r = acc.ratings[tc] || {};
-    return A.analyse(gameList(tc), tc, { rating: r.rating, lastPlayed: r.asOf, rules: store.rules(key(acc), tc) });
+    var r = acc.ratings[tc] || {}, list = gameList(tc);
+    return A.analyse(list, tc, { rating: r.rating, lastPlayed: r.asOf, rules: store.rules(key(acc), tc), platform: acc.platform, engineAcc: engineAccMap(acc, list) });
+  }
+  // Your accuracy from Elo Guard's own engine reviews (Lichess's own analysis counts as the site's figure).
+  function engineAccMap(acc, list) {
+    var all = store.reviews(), out = {};
+    list.forEach(function (g) {
+      var r = all[acc.platform + ':' + g.id];
+      if (r && r.engine !== 'lichess' && r.acc) {
+        var v = r.acc[g.color === 'white' ? 'w' : 'b'];
+        if (v != null) out[g.id] = v;
+      }
+    });
+    return out;
   }
 
   function loadGames(tc, force) {
@@ -328,6 +341,7 @@
   }
 
   function sparkline(vals) {
+    vals = vals.filter(function (v) { return typeof v === 'number' && isFinite(v); });
     if (vals.length < 2) return '';
     var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals), span = Math.max(10, hi - lo);
     var W = 300, H = 80, n = vals.length;
@@ -345,6 +359,7 @@
     if (!g || (g.loading && !g.list.length)) {
       el.innerHTML = head + '<p class="loading"><span class="spin"></span>Reading your recent rated ' + tc + ' games…</p>';
       renderPatterns(null, g);
+      renderGames(null, g);
       renderInstant();
       return;
     }
@@ -352,6 +367,7 @@
       el.innerHTML = head + '<p class="err">' + esc(errorText(g.error, acc.platform, acc.username)) + '</p><button type="button" class="btn ghost" id="p-retry">Try again</button>';
       $('p-retry').onclick = function () { loadGames(tc, true); };
       renderPatterns(null, g);
+      renderGames(null, g);
       renderInstant();
       return;
     }
@@ -393,6 +409,7 @@
     else html += '<p class="fine">Based on your last ' + plural(an.n, 'rated ' + tc + ' game') + '.' + (acc.platform === 'chesscom' ? ' Chess.com can take a few minutes to publish a finished game.' : '') + '</p>';
     el.innerHTML = html;
     renderPatterns(an, g);
+    renderGames(an, g);
     renderInstant(); // keep the instant verdict in step with the games shown
   }
 
@@ -1261,6 +1278,444 @@
     });
   }
 
+  /* ---------------- recent games & accuracy ---------------- */
+  var ENGINE_TAG = 'sf18lite-d' + EG.review.DEPTH;
+  var LABEL_NAME = { best: 'Best', excellent: 'Excellent', good: 'Good', book: 'Book', forced: 'Forced', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' };
+  function fmtAcc(v) { return v == null ? '—' : (Math.round(v * 10) / 10).toFixed(v % 1 ? 1 : 0); }
+  function siteName(p) { return PN[p] || p; }
+
+  function accSpark(vals) {
+    vals = vals.filter(function (v) { return typeof v === 'number' && isFinite(v); });
+    if (vals.length < 2) return '';
+    var W = 140, H = 36, lo = Math.min.apply(null, vals) - 2, hi = Math.max.apply(null, vals) + 2;
+    var d = vals.map(function (v, i) { return (i ? 'L' : 'M') + ((i / (vals.length - 1)) * W).toFixed(1) + ' ' + (H - ((v - lo) / (hi - lo)) * H).toFixed(1); }).join('');
+    return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true"><path class="ln" d="' + d + '"/></svg>';
+  }
+
+  function renderGames(an, g) {
+    var el = $('p-games-list'), accEl = $('p-acc'), acc = state.account, tc = state.tc, btn = $('p-analyse');
+    if (!acc) return;
+    if (!an || !an.n) {
+      accEl.innerHTML = '';
+      el.innerHTML = '<p class="sub">' + (g && (g.loading || g.deep) ? 'Loading your games…' : 'No recent rated ' + esc(tc) + ' games.') + '</p>';
+      btn.hidden = true;
+      return;
+    }
+    var T = an.accuracy || { source: null, siteCount: 0 }, reviews = store.reviews();
+    var src = T.source === 'site' ? siteName(acc.platform) + ' accuracy' : T.source === 'engine' ? 'Elo Guard engine accuracy' : null;
+    accEl.innerHTML = src
+      ? '<div class="acc-sum"><span>' + esc(src) + '</span><span>Last ' + T.recent.length + ' <b>' + Math.round(T.recentMean) + '%</b></span>' +
+        (T.usual != null ? '<span>Usual <b>' + Math.round(T.usual) + '%</b></span>'
+          : '<span class="fine">Your usual shows after ' + plural(8 - T.olderCount, 'more scored game') + ' before today</span>') +
+        (T.today.n ? '<span>Today <b>' + Math.round(T.today.mean) + '%</b> in ' + plural(T.today.n, 'game') + '</span>' : '') +
+        accSpark(T.recent) + '<span class="fine">latest scored game ' + esc(ago(T.latest)) + '</span></div>'
+      : '<p class="sub">' + (acc.platform === 'lichess' ? 'Lichess only scores games that someone asked it to analyse, so most games have no accuracy yet. ' : '') +
+        'Review a game, or analyse your last five with the engine, to start tracking your accuracy.</p>';
+    var list = an.games.slice(-10).reverse();
+    el.innerHTML = '<div class="glist">' + list.map(function (x) {
+      var res = x.score === 1 ? 'w' : x.score === 0 ? 'l' : 'd';
+      var rv = reviews[acc.platform + ':' + x.id], side = x.color === 'white' ? 'w' : 'b';
+      var eng = rv && rv.engine !== 'lichess' && rv.acc ? rv.acc[side] : null;
+      var accHtml = x.acc != null ? '<b>' + fmtAcc(x.acc) + '</b><small>' + esc(siteName(acc.platform)) + (eng != null ? ' · Elo Guard ' + fmtAcc(eng) : '') + '</small>'
+        : eng != null ? '<b>' + fmtAcc(eng) + '</b><small>Elo Guard</small>' : '<small>no accuracy yet</small>';
+      var meta = [x.clock, x.color === 'white' ? 'White' : 'Black', ago(x.end), x.diff != null ? signed(x.diff) : ''].filter(Boolean).join(' · ');
+      return '<div class="grow"><span class="res ' + res + '" aria-label="' + { w: 'Win', l: 'Loss', d: 'Draw' }[res] + '">' + res.toUpperCase() + '</span>' +
+        '<div class="who"><b>vs ' + esc(x.oppName) + ' (' + esc(x.opp) + ')</b><small>' + esc(meta) + '</small></div>' +
+        '<div class="acc">' + accHtml + '</div><button type="button" class="btn ghost" data-review="' + esc(x.id) + '">' + (rv ? 'Open review' : 'Review') + '</button></div>';
+    }).join('') + '</div>';
+    el.onclick = function (e) {
+      var b = e.target.closest('[data-review]');
+      if (!b) return;
+      var game = an.games.filter(function (x) { return x.id === b.dataset.review; })[0];
+      if (game) openReview(game);
+    };
+    // Offer the batch where the site gives little (mostly Lichess), several recent games have no score,
+    // or the engine trend still needs games for a baseline (and there are games left to score).
+    var unscoredIn = function (gs) { return gs.filter(function (x) { return x.acc == null && !reviews[acc.platform + ':' + x.id]; }).length; };
+    var needsBase = T.source === 'engine' && T.usual == null && unscoredIn(an.games.slice(-BATCH_WINDOW)) > 0;
+    btn.hidden = !batch && T.siteCount >= 6 && unscoredIn(list) < 3 && !needsBase;
+    btn.textContent = batch ? 'Stop analysing' : 'Analyse my last 5 games';
+  }
+
+  /* "Analyse my last 5 games": engine reviews of recent games that have no accuracy yet, one at a time. */
+  var batch = null, BATCH_WINDOW = 30; // each click scores up to 5 unscored games among your latest 30
+  function setBatchStatus(t) { $('p-analyse-status').textContent = t || ''; }
+  function stopBatch(note) {
+    if (!batch) return;
+    batch.cancelled = true;
+    if (batch.job) batch.job.cancel();
+    batch = null;
+    setBatchStatus(note || 'Stopped.');
+    renderForm();
+  }
+  function analyseRecent() {
+    if (batch) { stopBatch(); return; }
+    var acc = state.account, an = analysisFor(state.tc);
+    if (!acc || !an || !chessReady()) return;
+    var reviews = store.reviews();
+    var todo = an.games.slice(-BATCH_WINDOW).reverse().filter(function (g) { return g.acc == null && !reviews[acc.platform + ':' + g.id]; }).slice(0, 5);
+    if (!todo.length) { setBatchStatus('Your recent games are already scored.'); return; }
+    var b = batch = { cancelled: false, job: null };
+    renderForm();
+    var done = 0, t0 = performance.now();
+    function next(i) {
+      if (b.cancelled) return;
+      if (i >= todo.length) {
+        batch = null;
+        setBatchStatus('Done: ' + plural(done, 'game') + ' scored in ' + Math.round((performance.now() - t0) / 1000) + ' s.');
+        renderForm();
+        return;
+      }
+      var g = todo[i];
+      setBatchStatus('Game ' + (i + 1) + ' of ' + todo.length + ': reading the moves…');
+      api.gameDetail(acc.platform, g, acc.username).then(function (d) {
+        if (b.cancelled) return;
+        var rep = EG.review.replay(d.moves, d.initialFen);
+        if (!rep.moves.length || rep.moves.length < d.moves.length) return next(i + 1); // not replayable: skip it
+        var s = d.server ? EG.review.fromServer(d.server, rep.moves.length, rep.end) : null;
+        if (EG.review.serverComplete(s)) {
+          saveReview(acc.platform + ':' + g.id, rep, s.evals, s.best, 'lichess', 0);
+          done++;
+          return next(i + 1);
+        }
+        return EG.engine.load(function (f, text) { if (!b.cancelled) setBatchStatus('Downloading the engine: ' + text); }).then(function () {
+          if (b.cancelled) return;
+          var s0 = performance.now();
+          b.job = EG.review.analyse(rep, function (k, n) {
+            if (!b.cancelled) setBatchStatus('Game ' + (i + 1) + ' of ' + todo.length + ' (vs ' + g.oppName + '): position ' + (k + 1) + ' of ' + n);
+          });
+          return b.job.promise.then(function (r) {
+            if (b.cancelled) return;
+            saveReview(acc.platform + ':' + g.id, rep, r.evals, r.best, ENGINE_TAG, performance.now() - s0);
+            done++;
+            renderForm();
+            next(i + 1);
+          });
+        });
+      }).catch(function (err) {
+        if (b.cancelled || (err && err.message === 'cancelled')) return;
+        batch = null;
+        setBatchStatus('Stopped: ' + (err && err.kind ? errorText(err, acc.platform, acc.username) : (err && err.message) || 'something went wrong') + '.');
+        renderForm();
+      });
+    }
+    next(0);
+  }
+
+  function saveReview(gameKey, rep, evals, best, engine, ms) {
+    var res = EG.review.classify(rep.moves, evals, best, 0);
+    if (!res.complete) return res;
+    store.saveReview(gameKey, {
+      v: 1, ts: Date.now(), engine: engine, plies: rep.moves.length, ms: Math.round(ms || 0),
+      acc: res.accuracy, counts: res.counts, evals: evals, best: best
+    });
+    return res;
+  }
+
+  /* ---------------- game review ---------------- */
+  var rvBoard = null, rvTimer = null;
+
+  function openReview(game) {
+    var acc = state.account;
+    if (!acc || !game) return;
+    if (batch) stopBatch('Paused so the engine can review the game you opened.');
+    pauseReview();
+    var rv = state.rv = {
+      key: acc.platform + ':' + game.id, game: game, platform: acc.platform, username: acc.username, tc: state.tc,
+      ply: 0, orient: game.color === 'black' ? 'black' : 'white', mine: game.color === 'black' ? 'b' : 'w',
+      detail: null, rep: null, evals: [], best: [], res: null, source: null, error: null, loading: true, progress: null, job: null
+    };
+    location.hash = '#review';
+    api.gameDetail(acc.platform, game, acc.username).then(function (d) {
+      if (state.rv !== rv) return;
+      if (!chessReady()) throw new Error('The chess rules library didn’t load. Reload the page and try again.');
+      rv.detail = d;
+      rv.rep = EG.review.replay(d.moves, d.initialFen);
+      if (!rv.rep.moves.length) throw new Error('This game has no moves to review.');
+      if (rv.rep.moves.length < d.moves.length) {
+        throw new Error('Move ' + (rv.rep.moves.length + 1) + ' (' + d.moves[rv.rep.moves.length].san + ') couldn’t be replayed, so this game can’t be reviewed.');
+      }
+      rv.loading = false;
+      rv.bookPly = d.opening && d.opening.ply ? d.opening.ply : 0;
+      var cached = store.review(rv.key);
+      var s = d.server ? EG.review.fromServer(d.server, rv.rep.moves.length, rv.rep.end) : null;
+      if (EG.review.serverComplete(s)) {
+        rv.evals = s.evals; rv.best = s.best; rv.source = 'lichess';
+        finishReview(rv);
+      } else if (cached && cached.engine === ENGINE_TAG && cached.plies === rv.rep.moves.length) {
+        rv.evals = cached.evals; rv.best = cached.best || []; rv.source = 'engine'; rv.ms = cached.ms;
+        finishReview(rv);
+      } else {
+        rv.source = 'engine';
+        runReviewEngine(rv);
+      }
+      if (!$('v-review').hidden) renderReview();
+    }).catch(function (err) {
+      if (state.rv !== rv) return;
+      rv.loading = false;
+      rv.error = err;
+      if (!$('v-review').hidden) renderReview();
+    });
+  }
+
+  function runReviewEngine(rv) {
+    if (batch) stopBatch('Paused so the engine can finish the review you opened.'); // one engine user at a time
+    rv.needsRun = false;
+    rv.progress = { frac: 0, text: 'Starting the engine…' };
+    renderProgress();
+    EG.engine.load(function (frac, text) {
+      if (state.rv !== rv || !rv.progress) return;
+      rv.progress = { frac: frac, text: 'Downloading the engine (only the first time): ' + text };
+      renderProgress();
+    }).then(function () {
+      if (state.rv !== rv || rv.needsRun) return;
+      var t0 = performance.now();
+      rv.job = EG.review.analyse(rv.rep, function (i, n, evals, best) {
+        if (state.rv !== rv) return;
+        rv.evals = evals;
+        rv.best = best;
+        rv.progress = { frac: (i + 1) / n, text: 'Analysing position ' + (i + 1) + ' of ' + n + ' with ' + EG.engine.NAME + ' (depth ' + EG.review.DEPTH + ')' };
+        if (!rvTimer) rvTimer = setTimeout(function () { rvTimer = null; if (state.rv === rv && !$('v-review').hidden) { rv.res = EG.review.classify(rv.rep.moves, rv.evals, rv.best, rv.bookPly); renderReview(true); } }, 300);
+      });
+      return rv.job.promise.then(function (r) {
+        if (state.rv !== rv) return;
+        rv.job = null;
+        rv.evals = r.evals;
+        rv.best = r.best;
+        rv.ms = performance.now() - t0;
+        finishReview(rv);
+        if (!$('v-review').hidden) renderReview();
+      });
+    }).catch(function (err) {
+      if (state.rv !== rv || (err && err.message === 'cancelled')) return;
+      rv.job = null;
+      rv.progress = null;
+      rv.error = err;
+      if (!$('v-review').hidden) renderReview();
+    });
+  }
+
+  function finishReview(rv) {
+    rv.progress = null;
+    rv.res = EG.review.classify(rv.rep.moves, rv.evals, rv.best, rv.bookPly);
+    if (rv.res.complete) {
+      store.saveReview(rv.key, {
+        v: 1, ts: Date.now(), engine: rv.source === 'lichess' ? 'lichess' : ENGINE_TAG, plies: rv.rep.moves.length, ms: Math.round(rv.ms || 0),
+        acc: rv.res.accuracy, counts: rv.res.counts, evals: rv.evals, best: rv.best
+      });
+      if (state.account && state.account.platform === rv.platform && state.view === 'profile') renderForm();
+    }
+  }
+
+  // Leaving the review page stops the engine; coming back starts it again.
+  function pauseReview() {
+    var rv = state.rv;
+    if (!rv || (!rv.job && !rv.progress)) return; // nothing running (a run still starting the engine counts)
+    if (rv.job) rv.job.cancel();
+    rv.job = null;
+    rv.progress = null;
+    rv.needsRun = true;
+  }
+
+  function evalText(e, long) {
+    if (!e) return '';
+    if (e.over) return e.over === 'draw' ? '½–½' : e.over === 'w' ? '1–0' : '0–1';
+    if (e.mate != null) return long ? (e.mate > 0 ? 'White' : 'Black') + ' mates in ' + Math.abs(e.mate) : 'M' + Math.abs(e.mate);
+    var v = (e.cp || 0) / 100;
+    return (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1);
+  }
+
+  // The strip above the board: reading, downloading, analysing (with Stop), stopped (Resume) or failed (Try again).
+  function renderProgress() {
+    var rv = state.rv, el = $('rv-progress'), btn = $('rv-cancel');
+    var text = null, frac = 0, action = null;
+    if (rv && rv.loading) text = 'Reading the game…';
+    else if (rv && rv.progress) { text = rv.progress.text; frac = rv.progress.frac || 0; action = rv.job ? 'Stop' : null; }
+    else if (rv && rv.rep && rv.error) { text = rv.error.kind ? errorText(rv.error, rv.platform, rv.username) : rv.error.message; action = 'Try again'; }
+    else if (rv && rv.stopped) { text = 'Analysis stopped.'; action = 'Resume'; }
+    el.hidden = !text;
+    if (!text) return;
+    $('rv-progress-t').textContent = text;
+    $('rv-progress-bar').style.width = Math.round(frac * 100) + '%';
+    btn.hidden = !action;
+    btn.textContent = action || '';
+  }
+  function progressAction() {
+    var rv = state.rv;
+    if (!rv) return;
+    if (rv.job) { pauseReview(); rv.needsRun = false; rv.stopped = true; renderReview(); return; }
+    rv.error = null;
+    rv.stopped = false;
+    if (rv.rep) runReviewEngine(rv);
+  }
+
+  function renderReview(partial) {
+    var rv = state.rv;
+    $('rv-empty').hidden = !!rv;
+    $('rv-head').hidden = !rv;
+    $('rv-body').hidden = !rv;
+    if (!rv) return;
+    if (rv.needsRun && rv.rep && !rv.error) runReviewEngine(rv);
+    renderProgress();
+    var d = rv.detail, g = rv.game;
+    $('rv-kicker').textContent = 'Game review · ' + TCN[rv.tc] + (g.clock ? ' ' + g.clock : '') + ' · ' + siteName(rv.platform) + ' · ' + when(g.end);
+    if (!d) {
+      $('rv-title').textContent = 'vs ' + g.oppName;
+      $('rv-meta').textContent = rv.error ? '' : 'Loading the game…';
+      $('rv-players').innerHTML = '';
+      $('rv-moves').innerHTML = '';
+      $('rv-comment').innerHTML = rv.error ? '<p class="err">' + esc(rv.error.kind ? errorText(rv.error, rv.platform, rv.username) : rv.error.message) + '</p>' : '';
+      return;
+    }
+    var result = d.winner === 'white' ? '1–0' : d.winner === 'black' ? '0–1' : '½–½';
+    $('rv-title').textContent = d.white.name + ' vs ' + d.black.name + ' · ' + result;
+    $('rv-meta').textContent = [d.opening && d.opening.name, d.status ? String(d.status).replace(/^[a-z]/, function (c) { return c.toUpperCase(); }) : null, plural(Math.ceil(rv.rep.moves.length / 2), 'move')].filter(Boolean).join(' · ');
+    var res = rv.res || EG.review.classify(rv.rep.moves, rv.evals, rv.best, rv.bookPly);
+    rv.res = res;
+    $('rv-players').innerHTML = ['w', 'b'].map(function (c) {
+      var p = c === 'w' ? d.white : d.black, counts = res.counts[c] || {};
+      var ours = res.accuracy[c];
+      var site = p.acc != null && rv.source !== 'lichess' ? '<small>' + esc(d.siteName) + ' ' + esc(fmtAcc(p.acc)) + '</small>' : '';
+      return '<div class="rvp' + (c === rv.mine ? ' me' : '') + '"><div class="rvp-h"><span><i class="' + (c === 'w' ? 'wh' : 'bl') + '"></i>' + esc(p.name) + (p.rating ? ' (' + esc(p.rating) + ')' : '') + '</span><span>' + (c === rv.mine ? 'You' : '') + '</span></div>' +
+        '<div class="rvp-acc">' + (ours != null ? fmtAcc(ours) + '%' : '…') + site + '</div>' +
+        '<div class="chips">' + EG.review.LABELS.filter(function (l) { return counts[l]; }).map(function (l) {
+          return '<span class="chip2 lbl-' + l + '"><i></i>' + counts[l] + ' ' + LABEL_NAME[l].toLowerCase() + '</span>';
+        }).join('') + '</div></div>';
+    }).join('');
+    var html = '';
+    res.moves.forEach(function (m, i) {
+      if (m.color === 'w' || i === 0) html += '<li class="no">' + Math.ceil(m.ply / 2) + '.</li>' + (m.color === 'b' ? '<li></li>' : '');
+      html += '<li><button type="button" class="mv' + (m.label ? ' lbl-' + m.label : '') + (rv.ply === m.ply ? ' on' : '') + '" data-ply="' + m.ply + '"><i></i>' + esc(m.san) + (EG.review.GLYPH[m.label] ? '<b>' + EG.review.GLYPH[m.label] + '</b>' : '') + '</button></li>';
+    });
+    $('rv-moves').innerHTML = html;
+    $('rv-source').textContent = rv.source === 'lichess'
+      ? 'Evaluations from Lichess’s own analysis of this game. Accuracy and labels use Lichess’s published method.'
+      : 'Evaluations by ' + EG.engine.NAME + ' in your browser at depth ' + EG.review.DEPTH + (rv.ms ? ', in ' + Math.round(rv.ms / 100) / 10 + ' s' : '') +
+        '. Accuracy and labels use Lichess’s published method. ' + (rv.platform === 'chesscom'
+          ? 'Chess.com uses its own method, so its figure (beside each player, when it has one) is usually lower: by about 10 points on average in our tests.'
+          : 'In our tests its accuracy read a few points higher than Lichess’s own analysis of the same games.');
+    renderMoments();
+    showPly(rv.ply, false);
+  }
+
+  function renderMoments() {
+    var rv = state.rv, res = rv.res;
+    var mine = res.moves.filter(function (m) { return m.color === rv.mine && /inaccuracy|mistake|blunder/.test(m.label || ''); })
+      .sort(function (a, b) { return (b.loss || 0) - (a.loss || 0); }).slice(0, 3);
+    $('rv-moments').innerHTML = !res.complete ? '<p class="sub">These appear when the analysis finishes.</p>'
+      : !mine.length ? '<p class="sub">No inaccuracies, mistakes or blunders from you in this game.</p>'
+      : '<div class="moments">' + mine.map(function (m) {
+        return '<div class="moment"><div><span class="lbl lbl-' + m.label + '"><i></i><b>' + esc(moveName(m)) + '</b></span> · ' + LABEL_NAME[m.label].toLowerCase() +
+          '<small>Your winning chances ' + Math.round(m.winBefore) + '% → ' + Math.round(m.winAfter) + '%' + (m.best ? '. Better was ' + esc(bestSan(m)) : '') + '.</small></div>' +
+          '<button type="button" class="btn ghost" data-ply="' + m.ply + '">Show</button></div>';
+      }).join('') + '</div>';
+  }
+
+  function moveName(m) { return Math.ceil(m.ply / 2) + (m.color === 'w' ? '. ' : '… ') + m.san; }
+  // The better move as UCI. Lichess may write castling as king-takes-rook (e1h1): make it e1g1.
+  function bestUci(m) {
+    var u = m.best;
+    if (!u || !chessReady()) return u;
+    try {
+      var c = new root.Chess(state.rv.rep.positions[m.ply - 1]);
+      var p = c.get(u.slice(0, 2)), q = c.get(u.slice(2, 4));
+      if (p && q && p.type === 'k' && q.type === 'r' && p.color === q.color) u = u.slice(0, 2) + (u.charAt(2) === 'h' ? 'g' : 'c') + u.charAt(3);
+    } catch (e) { /* keep it as given */ }
+    return u;
+  }
+  function bestSan(m) {
+    var u = bestUci(m);
+    if (!u || !chessReady()) return '';
+    try {
+      var c = new root.Chess(state.rv.rep.positions[m.ply - 1]);
+      var mv = c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u.charAt(4) || undefined });
+      return mv ? mv.san : u;
+    } catch (e) { return u; }
+  }
+
+  function showPly(ply, animate) {
+    var rv = state.rv;
+    if (!rv || !rv.rep) return;
+    var n = rv.rep.moves.length;
+    ply = Math.max(0, Math.min(n, ply));
+    rv.ply = ply;
+    var c = new root.Chess(rv.rep.positions[ply]);
+    rvBoard.setOrientation(rv.orient);
+    rvBoard.setPosition(EG.Board.fromChess(c), animate);
+    rvBoard.clearMarks();
+    rvBoard.clearArrows();
+    var m = ply ? rv.res.moves[ply - 1] : null;
+    if (m) rvBoard.setLastMove(m.uci.slice(0, 2), m.uci.slice(2, 4));
+    var ksq = null;
+    if (c.in_check()) {
+      var b = c.board();
+      for (var r = 0; r < 8; r++) for (var f = 0; f < 8; f++) { var p = b[r][f]; if (p && p.type === 'k' && p.color === c.turn()) ksq = 'abcdefgh'[f] + (8 - r); }
+    }
+    rvBoard.setCheck(ksq);
+    if (m && m.best && /inaccuracy|mistake|blunder/.test(m.label || '')) { var bu = bestUci(m); rvBoard.arrow(bu.slice(0, 2), bu.slice(2, 4), 'best'); }
+    // evaluation bar (White at the bottom unless the board is flipped)
+    var e = rv.evals[ply], bar = $('rv-evalbar');
+    bar.classList.toggle('flip', rv.orient === 'black');
+    var cp = EG.review.asCp(e), w = cp == null ? 50 : EG.review.winPct(cp);
+    bar.firstChild.style.height = w + '%';
+    var span = bar.lastChild;
+    span.textContent = evalText(e);
+    span.className = w < 50 ? 'top' : '';
+    // comment
+    var who = m && (m.color === rv.mine ? 'Your' : 'Their');
+    var html;
+    if (!m) html = '<h3>Starting position</h3><p>Step through the game with the arrows, your arrow keys, the move list or the graph.</p>';
+    else if (!m.label) html = '<h3>' + esc(moveName(m)) + '</h3><p>' + (rv.error ? 'Not analysed.' : 'Analysing…') + '</p>';
+    else {
+      var lbl = LABEL_NAME[m.label];
+      html = '<h3><span class="lbl lbl-' + m.label + '"><i></i></span>' + esc(moveName(m)) + (EG.review.GLYPH[m.label] || '') + ' · ' + esc(lbl.toLowerCase()) + '</h3><p>' +
+        (m.label === 'book' ? 'A known opening move.' : m.label === 'forced' ? 'The only legal move.' :
+          who + ' winning chances ' + Math.round(m.winBefore) + '% → ' + Math.round(m.winAfter) + '%.' + (m.best && /inaccuracy|mistake|blunder/.test(m.label) ? ' Better was ' + esc(bestSan(m)) + ' (green arrow).' : '')) +
+        ' Evaluation ' + esc(evalText(e, true)) + '.' + clockText(m) + '</p>';
+    }
+    $('rv-comment').innerHTML = html;
+    document.querySelectorAll('#rv-moves .mv').forEach(function (bt) { bt.classList.toggle('on', +bt.dataset.ply === ply); });
+    // Keep the current move visible by scrolling the list itself, never the page (phones).
+    var on = document.querySelector('#rv-moves .mv.on'), list = $('rv-moves');
+    if (on && list.scrollHeight > list.clientHeight) {
+      var lr = list.getBoundingClientRect(), br = on.getBoundingClientRect();
+      if (br.top < lr.top) list.scrollTop -= lr.top - br.top + 6;
+      else if (br.bottom > lr.bottom) list.scrollTop += br.bottom - lr.bottom + 6;
+    }
+    drawGraph();
+  }
+
+  function clockText(m) {
+    var rv = state.rv;
+    if (m.clock == null) return '';
+    var prev = m.ply > 2 ? rv.rep.moves[m.ply - 3] : null;
+    var inc = rv.game.clock ? +String(rv.game.clock).split('+')[1] || 0 : 0;
+    var spent = prev && prev.clock != null ? Math.max(0, prev.clock - m.clock + inc) : null;
+    return ' Clock ' + secs(m.clock) + (spent != null ? ', ' + secs(spent) + ' spent' : '') + '.';
+  }
+
+  function drawGraph() {
+    var rv = state.rv, el = $('rv-graph');
+    if (!rv || !rv.rep || el.offsetParent === null) return;
+    var W = Math.max(200, el.clientWidth), H = el.clientHeight || 160, n = rv.rep.moves.length || 1;
+    var pts = [];
+    for (var i = 0; i <= n; i++) {
+      var cp = EG.review.asCp(rv.evals[i]);
+      if (cp == null) break;
+      pts.push([(i / n) * W, H - (EG.review.winPct(cp) / 100) * H]);
+    }
+    var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Winning chances through the game">';
+    if (pts.length > 1) svg += '<path d="M0 ' + H + 'L' + pts.map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join('L') + 'L' + pts[pts.length - 1][0].toFixed(1) + ' ' + H + 'Z" fill="#f3ede4"/>';
+    svg += '<line x1="0" y1="' + H / 2 + '" x2="' + W + '" y2="' + H / 2 + '" stroke="#9b9188" stroke-opacity=".6" stroke-dasharray="4 4"/>';
+    rv.res.moves.forEach(function (m) {
+      if (!/inaccuracy|mistake|blunder/.test(m.label || '') || !pts[m.ply]) return;
+      svg += '<circle cx="' + pts[m.ply][0].toFixed(1) + '" cy="' + pts[m.ply][1].toFixed(1) + '" r="5" fill="var(--l-' + m.label + ')" stroke="#2b2622" stroke-width="1.5"/>';
+    });
+    var cx = (rv.ply / n) * W;
+    svg += '<line x1="' + cx.toFixed(1) + '" y1="0" x2="' + cx.toFixed(1) + '" y2="' + H + '" stroke="var(--rest)" stroke-width="2"/></svg>';
+    el.innerHTML = svg;
+  }
+
   /* ---------------- history ---------------- */
   function renderHistory() {
     var h = store.history().slice().reverse();
@@ -1396,6 +1851,34 @@
       if (state.view === 'profile' && state.account) renderGuardPanel();
     });
     renderResume();
+
+    // Recent games and game review
+    $('p-analyse').onclick = analyseRecent;
+    rvBoard = new EG.Board($('rv-board'));
+    function step(d) { var rv = state.rv; if (rv && rv.rep) showPly(rv.ply + d, d === 1); }
+    $('rv-first').onclick = function () { showPly(0, false); };
+    $('rv-prev').onclick = function () { step(-1); };
+    $('rv-next').onclick = function () { step(1); };
+    $('rv-last').onclick = function () { if (state.rv && state.rv.rep) showPly(state.rv.rep.moves.length, false); };
+    $('rv-flip').onclick = function () { var rv = state.rv; if (!rv) return; rv.orient = rv.orient === 'white' ? 'black' : 'white'; showPly(rv.ply, false); };
+    $('rv-cancel').onclick = progressAction;
+    $('rv-moves').addEventListener('click', function (e) { var b = e.target.closest('[data-ply]'); if (b) showPly(+b.dataset.ply, false); });
+    $('rv-moments').addEventListener('click', function (e) { var b = e.target.closest('[data-ply]'); if (b) { showPly(+b.dataset.ply, false); $('rv-board').scrollIntoView({ block: 'center', behavior: 'smooth' }); } });
+    $('rv-graph').addEventListener('click', function (e) {
+      var rv = state.rv;
+      if (!rv || !rv.rep) return;
+      var r = this.getBoundingClientRect();
+      showPly(Math.round(((e.clientX - r.left) / r.width) * rv.rep.moves.length), false);
+    });
+    var graphResize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(function () { drawGraph(); }) : null;
+    if (graphResize) graphResize.observe($('rv-graph'));
+    root.addEventListener('keydown', function (e) {
+      if ($('v-review').hidden || !state.rv || !state.rv.rep || /input|textarea|select/i.test((e.target && e.target.tagName) || '')) return;
+      if (e.key === 'ArrowLeft') { step(-1); e.preventDefault(); }
+      else if (e.key === 'ArrowRight') { step(1); e.preventDefault(); }
+      else if (e.key === 'Home') { showPly(0, false); e.preventDefault(); }
+      else if (e.key === 'End') { showPly(state.rv.rep.moves.length, false); e.preventDefault(); }
+    });
     $('t-checkin-next').onclick = startReflexStep;
     $('t-cancel').onclick = function () { abortCheck(); go('profile'); };
     $('r-again').onclick = function () {

@@ -91,6 +91,44 @@
     };
   }
 
+  /* Accuracy over recent games from one source only: the site's own figures (Lichess or Chess.com)
+   * or Elo Guard's engine reviews. Different methods give different numbers, so they never mix. */
+  function accuracyTrend(gs, now, engineAcc) {
+    var site = gs.filter(function (g) { return g.acc != null; }).map(function (g) { return { end: g.end, acc: g.acc }; });
+    var own = gs.filter(function (g) { return engineAcc[g.id] != null; }).map(function (g) { return { end: g.end, acc: engineAcc[g.id] }; });
+    // One source only (the scales differ), and the baseline comes from it too. Pick the one that
+    // scored more of today's games; failing that, the one covering your latest 20 games best
+    // (Lichess rarely scores recent games, so old site scores mustn't shut out fresh engine reviews).
+    var dayStart = startOfDay(now);
+    var siteToday = site.filter(function (x) { return x.end >= dayStart; }).length;
+    var ownToday = own.filter(function (x) { return x.end >= dayStart; }).length;
+    var latest = gs.slice(-20);
+    var siteRecent = latest.filter(function (g) { return g.acc != null; }).length;
+    var ownRecent = latest.filter(function (g) { return engineAcc[g.id] != null; }).length;
+    var lastSite = site.length ? site[site.length - 1].end : 0, lastOwn = own.length ? own[own.length - 1].end : 0;
+    var source = siteToday !== ownToday ? (ownToday > siteToday ? 'engine' : 'site')
+      : siteRecent || ownRecent ? (ownRecent > siteRecent || (ownRecent === siteRecent && lastOwn > lastSite) ? 'engine' : 'site')
+      : site.length >= own.length ? (site.length ? 'site' : null) : 'engine';
+    var list = source === 'site' ? site : source === 'engine' ? own : [];
+    var today = list.filter(function (x) { return x.end >= dayStart; });
+    var older = list.filter(function (x) { return x.end < dayStart; });
+    function avg(a) { return a.length ? sum(a.map(function (x) { return x.acc; })) / a.length : null; }
+    return {
+      source: list.length ? source : null,
+      n: list.length,
+      siteCount: site.length,
+      engineCount: own.length,
+      siteRecent: siteRecent,
+      engineRecent: ownRecent,
+      latest: list.length ? list[list.length - 1].end : null,
+      usual: older.length >= 8 ? median(older.map(function (x) { return x.acc; })) : null,
+      olderCount: older.length,
+      today: { n: today.length, mean: avg(today) },
+      recent: list.slice(-10).map(function (x) { return x.acc; }),
+      recentMean: avg(list.slice(-10))
+    };
+  }
+
   var WEAK = -0.04;   // shrunk score-vs-expectation that counts as a possible personal weak spot
   var WEAK_N = 25;    // fewer games than this is too noisy to act on
 
@@ -209,6 +247,14 @@
       if (out.daysSince >= 45) flag('rust', 'warn', 'Long break from ' + tc, 'Last rated ' + tc + ' game was ' + Math.floor(out.daysSince) + ' days ago. Expect rust.', 14);
       else if (out.daysSince >= 10) flag('rust', 'info', 'A bit rusty', 'Last rated ' + tc + ' game was ' + Math.floor(out.daysSince) + ' days ago.', 8);
       if (out.last20.n >= 15 && out.last20.net <= -60) flag('slump', 'warn', 'Recent slump', 'Down ' + Math.abs(out.last20.net) + ' over your last ' + out.last20.n + ' ' + tcName.toLowerCase() + ' games.', 10);
+      // Accuracy: compared only within one source, and only today's games can count against you.
+      var T = out.accuracy = accuracyTrend(gs, now, opts.engineAcc || {});
+      if (T.source && T.today.n >= 3 && T.usual != null) {
+        var label = T.source === 'site' ? (opts.platform === 'chesscom' ? 'Chess.com' : 'Lichess') + ' accuracy' : 'Elo Guard engine accuracy';
+        var gap = T.today.mean - T.usual;
+        if (gap <= -6) flag('accuracy', 'warn', 'Accuracy down today', Math.round(T.today.mean) + '% over ' + T.today.n + ' games today vs your usual ' + Math.round(T.usual) + '% (' + label + ').', gap <= -10 ? 8 : 5);
+        else if (gap >= 4) flag('accurate', 'good', 'Accurate today', Math.round(T.today.mean) + '% over ' + T.today.n + ' games vs your usual ' + Math.round(T.usual) + '% (' + label + ').', -3);
+      }
       var cur = opts.rating || (last ? last.after : null);
       if (cur && out.last10.n >= 8 && out.last10.perf >= cur + 80) flag('hot', 'good', 'In form', 'Performance ' + out.last10.perf + ' over your last ' + out.last10.n + ' games.', -8);
       if (out.today.games >= 2 && out.today.net > 0 && !out.stop) flag('up', 'good', 'Up +' + out.today.net + ' today', 'Nice. Protect it: decide now how many more games you will play.', -4);

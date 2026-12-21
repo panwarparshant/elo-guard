@@ -10,6 +10,7 @@ A pre-game "am I sharp?" check for chess players. Enter a Lichess or Chess.com u
    - **timed puzzles at your level**, picked by rating from the Lichess puzzle database
 4. Gives a **verdict**: *play rated*, *warm up first*, *play casual today* or *rest*, with the reasons and what to do.
 5. While you play, the **session guard** watches your games and alerts you mid-session the moment you hit a limit (see below).
+6. **Game review**: pick any recent game for a move-by-move review. It shows an evaluation graph, labels from best to blunder, the better move as an arrow, clock times, your key moments, and accuracy for both players (see below).
 
 Two shortcuts:
 - **Instant verdict**: if a stop rule is already reached (stop-loss, losing streak, session time limit), the player page says *rest* straight away. No puzzle result could change it.
@@ -60,6 +61,23 @@ Turn it on from the player page or from a verdict, then play as usual: in anothe
 
 An alert fires once when a condition first appears, and again if it clears and comes back. Each alert plays a short tone (Web Audio, unlocked by the click that starts the guard), sends a browser notification if you allow it, and turns the tab title and favicon orange or red with the reason. The guard runs only while the page is open. Background tabs are fine, but phones usually pause background pages, and some desktop browsers put long-idle tabs to sleep (battery saver), so keep the tab visible or exempt the site. After three failed reads in a row it alerts you that it can't see your games. After a reload or a closed tab, the page offers to resume the guard for up to 12 hours.
 
+## Game review and accuracy
+
+- **Engine**: [Stockfish.js](https://github.com/nmrugg/stockfish.js) 18 Lite (GPLv3), single-threaded WebAssembly. It's loaded from unpkg only when a review starts; jsDelivr refuses this package because of its size. A small same-origin worker imports the loader and passes the `.wasm` address in its URL fragment. Being single-threaded, it needs no cross-origin-isolation headers, which GitHub Pages can't send. Positions are evaluated at a fixed depth of 14, so results don't depend on the device: 2–8 s a game on the laptop we tested (33–210 plies). Phones are slower. Finished reviews are cached in `localStorage` (the newest 60).
+- **Lichess games that Lichess already analysed** use Lichess's own per-move evaluations instead of the engine, so they load instantly.
+- **Accuracy and labels** follow Lichess's published method ([lichess.org/page/accuracy](https://lichess.org/page/accuracy) and the lila source):
+  - Win% = 50 + 50·(2/(1+e^(−0.00368208·cp)) − 1), with cp capped at ±1000 and mates counted as ±1000.
+  - Move accuracy = 103.1668·e^(−0.04354·ΔWin%) − 3.1669 + 1.
+  - Game accuracy is the mean of a volatility-weighted mean and a harmonic mean.
+  - Inaccuracy, mistake and blunder are a 0.1, 0.2 or 0.3 drop in winning chances, plus Lichess's rules for mates.
+  - Fed Lichess's own evaluations of six analysed games, this matched Lichess's accuracy within a point, and its counts exactly in 10 of 12 sides (off by one in 2).
+  - With the in-browser engine's evaluations instead, the same games read 4 points higher on average (from −0.3 to +9.8).
+  - In the one game compared move by move, the engine rated decisive positions at under half Lichess's figure (for example +1.9 where Lichess had +5.6), so drops in winning chances look smaller.
+  - Whether that comes from the small 7 MB network or the shallower search isn't settled. On two games, searching deeper (depth 16–18, 3–14× slower) moved three of four accuracy figures by a point or less, and one by 4.4 points toward Lichess's.
+  - Best, excellent, good, book and forced are Elo Guard's own labels.
+- **Chess.com's accuracy** uses an unpublished method, so it is shown beside Elo Guard's, not mixed with it. On 9 games from three ordinary Chess.com players (rated 1200–1430), Elo Guard read 10 points higher on average (from −0.5 to +21).
+- **Accuracy in your form**: Chess.com returns accuracy only for games that have had a Game Review: 7% to 100% of games across the five accounts we sampled. Lichess returns it only for analysed games: 1–6 of 50 for typical players we sampled. The trend uses one source at a time: whichever scored more of today's games, or else more of your latest 20. "Analyse my last 5 games" fills in Elo Guard scores where the site has none. Only today's games (3 or more, 6+ points below your usual) can lower the verdict, and only slightly. The session guard ignores accuracy.
+
 The full explanation, including the limits, is on the site's "How it works" page. The weights live in `js/scoring.js` and the form rules in `js/analysis.js`, so they're easy to tune.
 
 **Honest caveats.** There is no exact conversion between game ratings and puzzle ratings, so the first puzzle level is a rough estimate (Lichess-blitz-equivalent × 0.85 + 520). That's why puzzle and reflex scores count half until you've done two checks in a time control. The weights, thresholds and the reflex drill's timing (1.1-second window, 650 ms starting value) are sensible defaults, not research results. Personal patterns only affect the verdict with 25+ games behind them. The History page lets you check the verdicts against your own games.
@@ -88,12 +106,16 @@ js/analysis.js    form, tilt and personal-pattern analysis
 js/scoring.js     readiness model and personal baseline
 js/store.js       localStorage persistence
 js/guard.js       live session guard: polling, alert rules, notifications, sound, tab icon
+js/engine.js      Stockfish.js worker wrapper (load on demand, UCI, fixed-depth evaluation queue)
+js/review.js      game review: PGN parsing, Lichess-method accuracy and move labels, analysis runs
 js/app.js         views, the check flow and rendering
 ```
 
 ## Credits
 
 - Move legality: [chess.js](https://github.com/jhlywa/chess.js) 0.10.3 (BSD-2-Clause), loaded from cdnjs with an integrity hash and a jsDelivr fallback.
+- Game reviews: [Stockfish.js](https://github.com/nmrugg/stockfish.js) 18.0.8 Lite (GPLv3), loaded at run time from unpkg and not bundled here, so its source and licence are at that link. It's based on [Stockfish](https://github.com/official-stockfish/Stockfish).
+- Accuracy maths: Lichess's published method ([lichess.org/page/accuracy](https://lichess.org/page/accuracy)), reimplemented.
 - Pieces: Colin M.L. Burnett's set (multi-licensed BSD / GPL / GFDL).
 - Puzzles: the Lichess puzzle database (CC0).
 - Hero position: Morphy vs Duke Karl / Count Isouard, Paris 1858, just before 16.Qb8+!!
