@@ -311,6 +311,9 @@
       var o = A.outcomeAfter(list, h.ts, until);
       o.final = now > until + 15 * 60000;
       o.checkedAt = now;
+      // Nothing new since the last look: don't rewrite it (that would also re-upload it when signed in).
+      var p = h.outcome;
+      if (p && p.final === o.final && p.games === o.games && p.net === o.net && p.score === o.score && p.expected === o.expected) return;
       store.updateCheck(h.id, { outcome: o });
     });
   }
@@ -1948,20 +1951,43 @@
 
     var clearArmed = null;
     $('h-clear').onclick = function () {
-      var b = $('h-clear');
+      var b = $('h-clear'), signedIn = !!(EG.sync && EG.sync.state().user);
       if (!clearArmed) {
-        b.textContent = 'Click again to delete everything';
+        b.textContent = signedIn ? 'Click again to delete everything, here and online' : 'Click again to delete everything';
         clearArmed = setTimeout(function () { clearArmed = null; b.textContent = 'Delete all saved data'; }, 4000);
         return;
       }
       clearTimeout(clearArmed);
       clearArmed = null;
-      store.clearAll();
+      store.clearAll(); // when signed in, js/sync.js empties the online copy too
       b.textContent = 'Delete all saved data';
-      $('h-status').textContent = 'All saved checks, players and rules deleted.';
+      $('h-status').textContent = signedIn
+        ? 'Deleted from this browser. Deleting your online copy…'
+        : 'All saved checks, players and rules deleted from this browser.';
+      if (signedIn) {
+        EG.sync.clearing().then(function (done) {
+          $('h-status').textContent = done
+            ? 'All saved checks, players and rules deleted, from this browser and your online copy.'
+            : 'Deleted from this browser. Your online copy couldn’t be reached yet; Elo Guard will finish deleting it the next time it connects.';
+        });
+      }
       renderHistory();
       renderRecent();
     };
+    // Synced data arrived from your online copy (another device added checks, say): redraw what's on
+    // screen, but never in the middle of a check, and not over rules you're typing.
+    root.addEventListener('eg:data', function () {
+      renderRecent();
+      var p = store.prefs();
+      if (state.view === 'home' && !$('username').value && p.username) { if (p.platform) setPlatform(p.platform); $('username').value = p.username; }
+      var h = location.hash.slice(1);
+      if (h === 'history') renderHistory();
+      else if (state.view === 'profile' && state.account && h !== 'review' && h !== 'guard') {
+        var typing = document.activeElement && /^r-/.test(document.activeElement.id || '');
+        if (!typing) renderStart();
+        renderForm();
+      }
+    });
     $('h-who').addEventListener('change', function () { state.histFilter = this.value; renderHistory(); });
     $('h-copy').onclick = function () {
       var txt = JSON.stringify(store.history(), null, 2);

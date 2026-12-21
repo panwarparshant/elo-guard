@@ -38,7 +38,37 @@ Then open http://localhost:8080. Any static file server works. Opening `index.ht
 
 ## Deploy
 
-Upload the folder as-is to any static host: GitHub Pages, Netlify, Cloudflare Pages, Vercel or plain S3. There is nothing to configure: no API keys, no environment variables.
+Upload the folder as-is to any static host: GitHub Pages, Netlify, Cloudflare Pages, Vercel or plain S3. There is nothing to configure: no API keys, no environment variables. The one exception is the optional Google sign-in below, which needs a Firebase project.
+
+## Optional Google sign-in (Firebase)
+
+Signing in keeps your players, stop rules and check history online, in the site's own Firestore database under your Google sign-in, so they follow you to other devices. Without a Firebase config (`window.EG_FIREBASE = null` in `js/firebase-config.js`), the button stays hidden and the site is browser-only.
+
+To switch it on:
+
+1. In the [Firebase console](https://console.firebase.google.com), create a project and add a **Web app**. Copy its `firebaseConfig` into `js/firebase-config.js` as `window.EG_FIREBASE = { ... }`. These values are public by design; the database rule is what keeps data private.
+2. Under **Authentication**:
+   - in **Sign-in method**, enable **Google**;
+   - in **Settings → Authorized domains**, add your site's domain (for example `panwarparshant.github.io`).
+3. Under **Firestore**, create a database in **production mode**. Paste [`firestore.rules`](firestore.rules) into its **Rules** tab and publish. It lets each signed-in person read and write only `users/{their uid}`.
+
+How it works (`js/sync.js`):
+
+- **Sign-in:** a Firebase Authentication popup. The popup is the method Firebase recommends for sites not hosted on Firebase.
+  - The Firebase Auth SDK 13.5.1 loads from Google's CDN only when a config is present.
+  - The database is reached through Firestore's REST API with your ID token, so no Firestore SDK is loaded.
+- **Storage:** one document per person, `users/{uid}`, holding `{v, clearedAt, data}`. `data` is a JSON string with your players, stop rules and up to 300 checks, about 425 KB at most.
+  - Game reviews and the live session guard stay on each device.
+- **Merging:** the merge never overwrites.
+  - Checks combine from both sides by id; when a result has filled in on one side, that copy wins.
+  - Stop rules: the newest edit wins.
+  - Recent players: both lists combine, newest first.
+  - Every write is conditional on the copy it was merged from (`currentDocument.updateTime`). If another device wrote first, Elo Guard reads again and re-merges.
+- **First sign-in on a browser:** that browser's existing data joins your account. If a *different* Google account signs in on the same browser, the earlier account's data is not uploaded into it.
+- **Deleting:**
+  - "Delete all saved data" (History) also empties the online copy. It records `clearedAt`, so your other signed-in devices drop their copies instead of uploading them again.
+  - "Delete my account" (account menu) deletes the document and your Firebase sign-in record.
+- **Write volume:** local changes are batched (2 s) and written only when the merged data differs from the cloud copy. A page load reads the document once.
 
 ## How the verdict is made
 
@@ -100,7 +130,9 @@ All requests go straight from the visitor's browser:
 
 ## Privacy
 
-There are no accounts, no tracking and no backend. Checks, recent usernames and stop rules are kept in the browser's `localStorage`, and the History page has a button to delete them.
+There is no tracking and no server of our own. Checks, recent usernames, stop rules and game reviews are kept in the browser's `localStorage`, and the History page has a button to delete them.
+
+Accounts are optional. If someone signs in with Google, the site's Firebase project receives their name, email address and profile picture. It also keeps their players, stop rules and check history in a Firestore document tied to their sign-in. The database rules stop other users from reading or changing it; the project's owner can see it in the Firebase console. That copy can be deleted from the History page ("Delete all saved data") or the account menu ("Delete my account", which also removes the sign-in record). With sign-in configured, every page load also fetches the Firebase Auth SDK from `www.gstatic.com`, signed in or not. A signed-in browser also talks to `elo-guard.firebaseapp.com` (the sign-in window) and `*.googleapis.com` (tokens and the database).
 
 ## Project layout
 
@@ -117,6 +149,10 @@ js/guard.js       live session guard: polling, alert rules, notifications, sound
 js/engine.js      Stockfish.js worker wrapper (load on demand, UCI, fixed-depth evaluation queue)
 js/review.js      game review: PGN parsing, Lichess-method accuracy and move labels, analysis runs
 js/trends.js      History page trend charts (hand-drawn SVG): data prep, drawing, hover and keyboard readout
+js/firebase-config.js  Firebase project settings for the optional Google sign-in (null = off)
+js/sync.js        optional Google sign-in and sync: merge rules, Firebase Auth + Firestore REST, sync loop
+js/account.js     the account button and menu, and the "where your data is kept" notes
+firestore.rules   the Firestore rule for the sign-in feature (each person reads and writes only their own document)
 js/app.js         views, the check flow and rendering
 ```
 

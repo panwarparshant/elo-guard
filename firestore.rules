@@ -1,0 +1,10 @@
+rules_version = '2';
+// Elo Guard: each signed-in person can read and write only their own document, users/{their uid}.
+// Everything else is denied. Paste this into Firebase console > Firestore > Rules, then Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}
