@@ -18,6 +18,14 @@ Two shortcuts:
 
 Every check is saved in the browser. After two checks, puzzle difficulty and scoring calibrate to your own normal. The History page then shows how your rating actually moved after each kind of verdict.
 
+**Trends** (History page): once a player and time control has two checks, four small charts share one column per check, oldest on the left:
+- readiness score, inside its verdict zones;
+- tactics rating from the puzzles, with a dashed line at your usual (the baseline the next check will use);
+- reflex median tap time (lower is faster), also with your usual;
+- rating change per game in the rated games within three hours of each check.
+
+Tactics and reflex come from full checks only; quick checks are too short and never set the baseline. Hover, tap or use the arrow keys to read every number for one check; the checks table below the charts lists them all. A filter at the top picks the player and time control.
+
 ## Run it
 
 It's a static site with no build step and no server code. From this folder:
@@ -108,6 +116,7 @@ js/store.js       localStorage persistence
 js/guard.js       live session guard: polling, alert rules, notifications, sound, tab icon
 js/engine.js      Stockfish.js worker wrapper (load on demand, UCI, fixed-depth evaluation queue)
 js/review.js      game review: PGN parsing, Lichess-method accuracy and move labels, analysis runs
+js/trends.js      History page trend charts (hand-drawn SVG): data prep, drawing, hover and keyboard readout
 js/app.js         views, the check flow and rendering
 ```
 

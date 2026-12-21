@@ -95,6 +95,7 @@
       if (state.view === 'test') abortCheck();
       if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else if (h === 'guard') renderGuard(); else renderReview();
       show(h);
+      if (h === 'history' && trendChart) trendChart.draw(); // charts need the page visible to measure their width
       root.scrollTo(0, 0);
       return;
     }
@@ -508,6 +509,7 @@
       score: comb.score, verdict: comb.verdict.key, capped: true, shift: null, puzzles: [], outcome: null
     };
     store.addCheck(entry);
+    state.histFilter = null; // History opens on the player and time control just checked
     state.result = {
       entry: entry, comb: comb, tactics: null, speed: null, reflex: null, checkin: null, form: an.formScore, an: an,
       c: { tc: tc, checkin: {}, base: null, prior: 0, kind: 'instant' }, capWhy: [an.stop], results: []
@@ -949,6 +951,7 @@
       outcome: null
     };
     store.addCheck(entry);
+    state.histFilter = null; // History opens on the player and time control just checked
     state.result = { entry: entry, comb: comb, tactics: tactics, speed: speed, reflex: reflex, checkin: checkin, form: form, an: an, c: c, capWhy: capWhy, results: results };
     state.check = null;
     state.prefetch = null;
@@ -1717,9 +1720,65 @@
   }
 
   /* ---------------- history ---------------- */
+  // Players and time controls with saved checks, most recently checked first.
+  function historyGroups(all) {
+    var by = {};
+    all.forEach(function (x) {
+      if (!x || typeof x.account !== 'string' || typeof x.tc !== 'string') return;
+      var k = x.account + '|' + x.tc;
+      var g = by[k] || (by[k] = { key: k, account: x.account, tc: x.tc, username: x.username, platform: x.platform, n: 0, last: -1 });
+      g.n++;
+      if ((+x.ts || 0) >= g.last) { g.last = +x.ts || 0; g.username = x.username || g.username; g.platform = x.platform || g.platform; }
+    });
+    return Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return b.last - a.last; });
+  }
+  function groupName(g) { return (g.username || 'Player') + ' · ' + (PN[g.platform] || g.platform || '') + ' ' + (TCN[g.tc] || g.tc); }
+
+  var trendChart = null;
+  function renderTrends(all, cur) {
+    var sub = $('h-trends-sub'), box = $('h-trend');
+    if (!trendChart && EG.trends) trendChart = EG.trends.create(box);
+    box.hidden = true;
+    if (!trendChart) { sub.textContent = 'The trend charts didn’t load. Reload the page to try again.'; return; }
+    if (!cur) {
+      sub.textContent = all.length ? 'Pick one player and time control above: each is compared with its own baseline.' : 'Your trends appear here once you have two checks for a player and time control.';
+      return;
+    }
+    var checks;
+    try { checks = EG.trends.series(all, cur.account, cur.tc); } catch (e) { checks = []; }
+    if (checks.length < 2) {
+      sub.innerHTML = esc((checks.length ? 'One check so far for ' : 'No checks yet for ') + groupName(cur) + '. Trends appear after your second check, so ') +
+        '<a href="#check">run one</a> before your next session.';
+      return;
+    }
+    sub.textContent = 'One column per check for ' + groupName(cur) + ', oldest on the left. Higher is better for readiness and tactics; for reflexes, lower is faster. Hover, tap or use the arrow keys to read a check. The table below lists every number.';
+    box.hidden = false;
+    try { trendChart.set({ checks: checks, base: EG.trends.baselines(all, cur.account, cur.tc) }); }
+    catch (e) { box.hidden = true; sub.textContent = 'The trend charts couldn’t be drawn from your saved checks.'; }
+  }
+
   function renderHistory() {
-    var h = store.history().slice().reverse();
-    var withOut = h.filter(function (x) { return x.outcome && x.outcome.games > 0; });
+    // Saved checks from every version of Elo Guard; anything unreadable is left out rather than breaking the page.
+    var all = store.history().filter(function (x) {
+      return x && typeof x === 'object' && typeof x.ts === 'number' && isFinite(x.ts) && typeof x.score === 'number' && isFinite(x.score);
+    });
+    var groups = historyGroups(all), f = state.histFilter;
+    // Default to the most recently checked player; "all" stays only if you picked it.
+    if (f !== 'all' && !groups.some(function (g) { return g.key === f; })) f = groups.length ? groups[0].key : null;
+    state.histFilter = f;
+    var cur = f && f !== 'all' ? groups.filter(function (g) { return g.key === f; })[0] : null;
+    $('h-filter').hidden = groups.length < 2;
+    $('h-who').innerHTML = groups.map(function (g) {
+      return '<option value="' + esc(g.key) + '">' + esc(groupName(g) + ' (' + plural(g.n, 'check') + ')') + '</option>';
+    }).join('') + '<option value="all">' + esc('All players and time controls (' + plural(all.length, 'check') + ')') + '</option>';
+    $('h-who').value = f || 'all';
+    var h = (cur ? all.filter(function (x) { return x && x.account === cur.account && x.tc === cur.tc; }) : all).slice().reverse();
+    var scope = cur ? ' <small>' + esc(groupName(cur)) + '</small>' : groups.length > 1 ? ' <small>all players</small>' : '';
+    try { renderTrends(all, cur); } catch (e) { $('h-trend').hidden = true; }
+    var withOut = h.filter(function (x) {
+      var o = x.outcome;
+      return o && o.games > 0 && isFinite(o.net) && isFinite(o.score) && isFinite(o.expected);
+    });
     function group(list) {
       var g = 0, net = 0, sc = 0, ex = 0;
       list.forEach(function (x) { g += x.outcome.games; net += x.outcome.net; sc += x.outcome.score; ex += x.outcome.expected; });
@@ -1732,7 +1791,7 @@
       return '<div><strong>' + title + '</strong><b class="' + (gr.perGame >= 0 ? 'pos' : 'neg') + '">' + (gr.perGame >= 0 ? '+' : '−') + Math.abs(gr.perGame).toFixed(1) + '</b><span>points per game · ' +
         plural(gr.games, 'game') + ' after ' + plural(gr.checks, 'check') + ' · ' + A.pct(gr.vs) + ' vs expected score</span></div>';
     }
-    $('h-calib').innerHTML = '<h2>Did the verdicts hold?</h2>' +
+    $('h-calib').innerHTML = '<h2>Did the verdicts hold?' + scope + '</h2>' +
       (withOut.length
         ? '<div class="calib">' + card('After “play rated”', cleared) + card('After a warning', warned) + '</div><p class="fine">Rated games played within three hours of each check, or until your next check if that came sooner, so no game counts twice. Updated when you load that player here. Small samples swing a lot.</p>'
         : '<p class="sub">Play some rated games after a check, then open that player here again. This fills in with what actually happened to your rating after each verdict.</p>');
@@ -1740,7 +1799,7 @@
       $('h-list').innerHTML = '<h2>All checks</h2><p class="empty">No checks yet. <a href="#check">Run your first one.</a></p>';
       return;
     }
-    $('h-list').innerHTML = '<h2>All checks <small>' + h.length + '</small></h2><div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Player</th><th>Verdict</th><th>Tactics</th><th>Reflex</th><th>Afterwards</th></tr></thead><tbody>' +
+    $('h-list').innerHTML = '<h2>' + (cur ? 'Checks' : 'All checks') + ' <small>' + h.length + '</small></h2><div class="scroll"><table class="stack"><thead><tr><th>When</th><th>Player</th><th>Verdict</th><th>Tactics</th><th>Reflex</th><th>Afterwards</th></tr></thead><tbody>' +
       h.map(function (x) {
         var v = S.VERDICTS.filter(function (d) { return d.key === x.verdict; })[0] || S.VERDICTS[3];
         var after = !x.outcome ? 'not checked yet' : x.outcome.games ? plural(x.outcome.games, 'game') + ', ' + signed(x.outcome.net) : x.outcome.final ? 'no games' : 'pending';
@@ -1903,6 +1962,7 @@
       renderHistory();
       renderRecent();
     };
+    $('h-who').addEventListener('change', function () { state.histFilter = this.value; renderHistory(); });
     $('h-copy').onclick = function () {
       var txt = JSON.stringify(store.history(), null, 2);
       var done = function () { $('h-status').textContent = 'Copied ' + plural(store.history().length, 'check') + ' to the clipboard.'; };

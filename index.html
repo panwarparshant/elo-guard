@@ -321,7 +321,16 @@
       </div>
     </div>
     <div class="band paper">
+      <div class="filters" id="h-filter" hidden>
+        <label for="h-who">Show</label>
+        <select id="h-who"></select>
+      </div>
       <section class="panel" id="h-calib"></section>
+      <section class="panel" id="h-trends">
+        <h2>Your trends</h2>
+        <p class="sub" id="h-trends-sub"></p>
+        <div class="trend" id="h-trend" tabindex="0" role="group" aria-label="Trend charts, one column per check. Use the left and right arrow keys to read each check." hidden></div>
+      </section>
       <section class="panel" id="h-list"></section>
       <div class="actions">
         <button type="button" class="btn ghost" id="h-copy">Copy history as JSON</button>
@@ -428,6 +437,7 @@
 <script src="js/guard.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/review.js"></script>
+<script src="js/trends.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
