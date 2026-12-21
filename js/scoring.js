@@ -144,11 +144,13 @@
   function eloShift(score) { return clamp(Math.round((score - 65) * 2.5), -150, 75); }
   function expectedVsEqual(shift) { return 1 / (1 + Math.pow(10, -shift / 400)); }
 
-  // Baseline from a player's earlier checks in the same time control (needs two):
+  // Baseline from a player's earlier full checks in the same time control (needs two):
   // target times differ by time control, so a bullet check isn't judged against rapid ones.
+  // Quick checks (2 easy puzzles) and instant verdicts are too thin to set a baseline.
+  function isFull(h) { return !h.kind || h.kind === 'full'; }
   function baseline(history, accountKey, tc, beforeTs) {
     var past = history.filter(function (h) {
-      return h.account === accountKey && h.tactics && (!tc || h.tc === tc) && (!beforeTs || h.ts < beforeTs);
+      return h.account === accountKey && h.tactics && isFull(h) && (!tc || h.tc === tc) && (!beforeTs || h.ts < beforeTs);
     }).slice(-8);
     if (past.length < 2) return null;
     var rx = past.filter(function (h) { return h.reflex && h.reflex.median; }).map(function (h) { return h.reflex.median; }).sort(function (a, b) { return a - b; });
@@ -166,6 +168,6 @@
     puzzleTarget: puzzleTarget, par: par, cap: cap, credit: credit, estimate: estimate,
     tacticsPart: tacticsPart, speedPart: speedPart, reflexPart: reflexPart, checkinPart: checkinPart,
     combine: combine, verdict: verdict, VERDICTS: VERDICTS, WEIGHTS: WEIGHTS,
-    eloShift: eloShift, expectedVsEqual: expectedVsEqual, baseline: baseline, REFLEX_NORM: REFLEX_NORM
+    eloShift: eloShift, expectedVsEqual: expectedVsEqual, baseline: baseline, isFull: isFull, REFLEX_NORM: REFLEX_NORM
   };
 })(typeof window !== 'undefined' ? window : globalThis);

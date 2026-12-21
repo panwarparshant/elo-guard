@@ -106,7 +106,7 @@
     var uid = username.toLowerCase();
     var url = LI + '/api/games/user/' + encodeURIComponent(username) +
       '?max=' + (opts.max || 40) + '&rated=true&perfType=' + LI_PERF[tc] + '&moves=false&tags=false&finished=true' +
-      (opts.until ? '&until=' + opts.until : '');
+      (opts.until ? '&until=' + opts.until : '') + (opts.since ? '&since=' + opts.since : '');
     return queued('lichess', function () {
       return request(url, { headers: { Accept: 'application/x-ndjson' }, timeout: 60000 }).then(function (r) {
         var games = [];
@@ -348,6 +348,22 @@
     });
   }
 
+  /* Newest games only, for the session guard's once-a-minute check.
+   * Lichess: games created after `since`. Chess.com: this UTC month's archive
+   * (cheap to re-read: it's sent with an ETag, so unchanged months come back as 304). */
+  function latestGames(platform, username, tc, since) {
+    if (platform === 'lichess') return lichessGames(username, tc, { max: 50, since: since });
+    var uid = username.toLowerCase(), d = new Date();
+    var url = CC + encodeURIComponent(uid) + '/games/' + d.getUTCFullYear() + '/' + ('0' + (d.getUTCMonth() + 1)).slice(-2);
+    return queued('chesscom', function () { return getJSON(url, { timeout: 30000 }); }).then(function (m) {
+      var raw = (m.games || []).filter(function (g) { return g.rules === 'chess' && g.rated && g.time_class === tc && g.end_time; });
+      return normChesscom(raw, uid);
+    }, function (err) {
+      if (err.kind === 'notfound') return [];
+      throw err;
+    });
+  }
+
   /* ---------------- public ---------------- */
   EG.api = {
     account: function (platform, username) {
@@ -356,6 +372,7 @@
     games: function (platform, username, tc, opts) {
       return platform === 'lichess' ? lichessGames(username, tc, opts) : chesscomGames(username, tc, opts);
     },
+    latestGames: latestGames,
     puzzles: puzzles,
     ladder: ladder,
     _norm: { lichess: normLichess, chesscom: normChesscom, hf: normHF, lichessPuzzle: normLichessPuzzle }

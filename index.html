@@ -17,6 +17,7 @@
   <div class="top-in">
     <a class="brand" href="#check" aria-label="Elo Guard home"><span class="logo" aria-hidden="true"></span>Elo Guard</a>
     <nav aria-label="Main">
+      <a class="gpill" id="g-pill" href="#guard" hidden><i aria-hidden="true"></i><span id="g-pill-t">Guard on</span></a>
       <a href="#check" data-nav="check">Check</a>
       <a href="#history" data-nav="history">History</a>
       <a href="#how" data-nav="how">How it works</a>
@@ -32,7 +33,7 @@
       <div class="hero-in">
         <div class="hero-copy">
           <h1>Sharp enough to play rated?</h1>
-          <p class="lead">Elo Guard reads your live rating and recent games from Lichess or Chess.com. Then it gives you a four-minute check: a reflex drill and timed puzzles at your level. You get a verdict before any rating points are on the line.</p>
+          <p class="lead">Elo Guard reads your live rating and recent games from Lichess or Chess.com. Then it gives you a four-minute check: a reflex drill and timed puzzles at your level. You get a verdict before any rating points are on the line, and a session guard that warns you mid-session when you hit your limits.</p>
           <form id="connect" class="connect" novalidate>
             <fieldset class="seg" id="platform">
               <legend class="sr">Platform</legend>
@@ -45,6 +46,7 @@
               <button type="submit" class="btn primary" id="go">Check my form</button>
             </div>
             <p class="err" id="connect-err" role="alert" hidden></p>
+            <div class="resume" id="resume" hidden></div>
             <div class="recent" id="recent" hidden></div>
             <p class="fine">No login. Public data only, and your results stay in this browser.</p>
           </form>
@@ -67,6 +69,7 @@
         <li><b>Reflex drill</b><span>Tap white pieces, ignore black ones. It measures alertness and impulse control.</span><em>25 seconds</em></li>
         <li><b>Puzzles at your level</b><span>Six timed puzzles picked from the Lichess database to match your Elo.</span><em>About 3 minutes</em></li>
         <li><b>Verdict</b><span>Play rated, warm up, play casual or rest, with the reasons.</span><em>Instant</em></li>
+        <li><b>Session guard</b><span>While you play, it alerts you the moment you hit your stop-loss, a losing streak or your time limit.</span><em>Every minute</em></li>
       </ol>
     </div>
   </section>
@@ -92,30 +95,39 @@
     <div class="band paper">
       <div class="grid2">
         <section class="panel" id="p-form" aria-live="polite"></section>
-        <section class="panel start" id="p-start">
-          <h2>Ready check</h2>
-          <p id="p-start-text">A check-in, a reflex drill, then puzzles at your level.</p>
-          <div class="opt">
-            <span class="opt-l" id="len-label">Puzzles</span>
-            <div class="seg small" role="radiogroup" aria-labelledby="len-label">
-              <label><input type="radio" name="len" value="4" id="len-4"><span>4 quick</span></label>
-              <label><input type="radio" name="len" value="6" id="len-6" checked><span>6 standard</span></label>
-              <label><input type="radio" name="len" value="10" id="len-10"><span>10 thorough</span></label>
+        <div class="col">
+          <section class="panel start" id="p-start">
+            <div class="instant" id="p-instant" hidden></div>
+            <h2>Ready check</h2>
+            <p id="p-start-text">A check-in, a reflex drill, then puzzles at your level.</p>
+            <div class="opt">
+              <span class="opt-l" id="len-label">Puzzles</span>
+              <div class="seg small" role="radiogroup" aria-labelledby="len-label">
+                <label><input type="radio" name="len" value="4" id="len-4"><span>4 quick</span></label>
+                <label><input type="radio" name="len" value="6" id="len-6" checked><span>6 standard</span></label>
+                <label><input type="radio" name="len" value="10" id="len-10"><span>10 thorough</span></label>
+              </div>
             </div>
-          </div>
-          <p class="mu" id="p-mu"></p>
-          <button type="button" class="btn primary big" id="p-start-btn">Start the check</button>
-          <details class="rules">
-            <summary>Your stop rules</summary>
+            <p class="mu" id="p-mu"></p>
+            <button type="button" class="btn primary big" id="p-start-btn">Start the check</button>
+            <button type="button" class="btn ghost big" id="p-quick">Quick check · about 1 minute</button>
+            <p class="fine">The quick check is for between games: a short reflex drill and two easy puzzles, no check-in.</p>
+          </section>
+          <section class="panel" id="p-guard">
+            <h2>Session guard</h2>
+            <p id="p-guard-text">Keep Elo Guard open while you play. About once a minute it reads your newest rated games and alerts you the moment you hit one of these limits.</p>
             <div class="rules-in">
               <label for="r-stop">Stop after losing this many points in a day</label>
               <input type="number" id="r-stop" min="5" max="300" step="5" inputmode="numeric">
               <label for="r-losses">Stop after this many losses in a row</label>
               <input type="number" id="r-losses" min="2" max="10" step="1" inputmode="numeric">
-              <p class="fine">Saved for this player and time control.</p>
+              <label for="r-minutes">Stop after playing this many minutes in one session</label>
+              <input type="number" id="r-minutes" min="15" max="600" step="15" inputmode="numeric">
+              <p class="fine">Saved for this player and time control. The ready check uses the same limits.</p>
             </div>
-          </details>
-        </section>
+            <button type="button" class="btn primary big" id="p-guard-btn">Guard my session</button>
+          </section>
+        </div>
       </div>
       <section class="panel" id="p-patterns"></section>
     </div>
@@ -195,10 +207,49 @@
       </div>
       <section class="panel" id="r-puzzles"><h2>Your puzzles</h2><div id="r-plist"></div></section>
       <div class="actions">
-        <button type="button" class="btn primary" id="r-warm">Warm up with easier puzzles</button>
+        <button type="button" class="btn primary" id="r-guard">Play with the guard on</button>
+        <button type="button" class="btn ghost" id="r-warm">Warm up with easier puzzles</button>
         <button type="button" class="btn ghost" id="r-again">Check again</button>
         <a class="btn ghost" href="#history">See history</a>
       </div>
+    </div>
+  </section>
+
+  <!-- Live session guard -->
+  <section id="v-guard" class="view" hidden>
+    <div class="band gband" id="g-band">
+      <div class="g-in">
+        <p class="kicker" id="g-who"></p>
+        <h1 id="g-title">Session guard</h1>
+        <p class="g-detail" id="g-detail"></p>
+        <div class="g-row">
+          <button type="button" class="btn light" id="g-now">Check now</button>
+          <button type="button" class="btn light" id="g-stop">Stop guarding</button>
+          <span class="g-meta" id="g-meta" aria-live="polite"></span>
+        </div>
+      </div>
+    </div>
+    <div class="band paper" id="g-body">
+      <div class="grid2">
+        <section class="panel"><h2>Your limits</h2><div id="g-limits"></div>
+          <p class="fine"><a href="#check" id="g-edit">Change your limits</a> on the player page. Changes apply on the next check.</p></section>
+        <section class="panel" id="g-alerts"><h2>Alerts</h2>
+          <div class="alert-row"><div><b>Browser notifications</b><span id="g-notify-t"></span></div><button type="button" class="btn ghost" id="g-notify">Turn on</button></div>
+          <div class="alert-row"><div><b>Sound</b><span>A short tone with each alert.</span></div><label class="switch"><input type="checkbox" id="g-sound"><span aria-hidden="true"></span><b class="sr">Play a sound with alerts</b></label></div>
+          <div class="alert-row"><div><b>Tab title and icon</b><span>They turn orange or red and show the reason, so you can see it from another tab.</span></div></div>
+          <button type="button" class="btn ghost" id="g-test">Send a test alert</button>
+          <p class="fine" id="g-tip"></p>
+        </section>
+      </div>
+      <section class="panel"><h2 id="g-sess-h">This session</h2><div class="stats" id="g-stats"></div><ol class="g-log" id="g-log"></ol></section>
+    </div>
+    <div class="band paper" id="g-empty" hidden>
+      <section class="panel g-empty">
+        <h2>The session guard isn’t running</h2>
+        <p id="g-empty-t">Start it from a player page. It reads your newest rated games about once a minute and alerts you when you hit your limits.</p>
+        <button type="button" class="btn primary" id="g-start-here" hidden></button>
+        <a class="btn ghost" href="#check" id="g-go-check">Go to the player page</a>
+      </section>
     </div>
   </section>
 
@@ -234,6 +285,7 @@
         <a href="#how" data-jump="h-signals">Signals</a>
         <a href="#how" data-jump="h-weights">Weights</a>
         <a href="#how" data-jump="h-stops">Stop rules</a>
+        <a href="#how" data-jump="h-guard">Session guard</a>
         <a href="#how" data-jump="h-level">Puzzle level</a>
         <a href="#how" data-jump="h-limits">Limits</a>
         <a href="#how" data-jump="h-data">Data and privacy</a>
@@ -258,7 +310,22 @@
       <p>Overall score: 60 or more means <b>play rated</b>, 50 to 59 means <b>warm up first</b>, 38 to 49 means <b>play casual today</b>, and below 38 means <b>rest</b>.</p>
 
       <h2 id="h-stops">Stop rules</h2>
-      <p>Hitting your daily stop-loss (35 points in blitz by default) or losing three games in a row in the last few hours caps the score at 37, whatever the puzzles say. Feeling frustrated after two straight losses does the same. You can change both limits for each time control on the player page.</p>
+      <p>Three limits cap the score at 37, whatever the puzzles say:</p>
+      <ul>
+        <li>reaching your daily stop-loss (35 points in blitz by default)</li>
+        <li>losing three games in a row in the last few hours</li>
+        <li>playing past your session time limit (two hours of blitz by default)</li>
+      </ul>
+      <p>Feeling frustrated after two straight losses does the same. When a limit is already reached, the player page shows an <b>instant verdict</b> and you don't need to do the check at all. You can change every limit for each time control on the player page.</p>
+      <p>The <b>quick check</b> takes about a minute and is meant for between games. It runs a 10-piece reflex drill and two easy puzzles. Two puzzles is a tiny sample, so they count half, and a quick check never changes your normal level.</p>
+
+      <h2 id="h-guard">Session guard</h2>
+      <p>Turn the guard on from the player page or after a verdict, then play as usual, in another tab or in the Lichess or Chess.com app. About once a minute it reads your newest rated games in the time control you chose and checks them against your limits.</p>
+      <ul>
+        <li><b>Careful</b>: two or more losses in a row (below your limit), half your stop-loss gone, or a long session (80% of your time limit, or many games in a row).</li>
+        <li><b>Stop</b>: a limit is reached. You get another alert for every game you play after that.</li>
+      </ul>
+      <p>Each alert plays a short sound (if on) and sends a browser notification (if you allow it). It also changes the tab title and icon, orange for careful and red for stop, to show the reason. The guard only works while this page stays open. It can sit in a background tab, but phones usually pause background pages, so a computer works best. Some desktop browsers also put long-idle tabs to sleep, especially in battery-saver mode. If yours does, keep the tab visible or exempt this site. If the guard can't read your games three times in a row, it tells you, so you never play on thinking you're covered. Chess.com publishes finished games after a short delay, so its alerts can lag by a few minutes. If you reload the page, the site offers to resume the guard.</p>
 
       <h2 id="h-level">How the puzzle level is chosen</h2>
       <p>Puzzle ratings and game ratings are different scales, and Chess.com and Lichess ratings differ too. There is no exact conversion. Elo Guard starts from a rough estimate: about your Lichess-blitz-equivalent rating × 0.85 + 520, so 1500 Lichess blitz gives puzzles around 1800. It then serves a ladder from about 400 points below that to 150 above. After two checks, your own average tactical rating replaces the estimate, so the level and the verdict both calibrate to you.</p>
@@ -293,6 +360,7 @@
 <script src="js/analysis.js"></script>
 <script src="js/scoring.js"></script>
 <script src="js/api.js"></script>
+<script src="js/guard.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

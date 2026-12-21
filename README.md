@@ -9,6 +9,11 @@ A pre-game "am I sharp?" check for chess players. Enter a Lichess or Chess.com u
    - a 25-second **reflex drill**: tap white pieces, ignore black ones
    - **timed puzzles at your level**, picked by rating from the Lichess puzzle database
 4. Gives a **verdict**: *play rated*, *warm up first*, *play casual today* or *rest*, with the reasons and what to do.
+5. While you play, the **session guard** watches your games and alerts you mid-session the moment you hit a limit (see below).
+
+Two shortcuts:
+- **Instant verdict**: if a stop rule is already reached (stop-loss, losing streak, session time limit), the player page says *rest* straight away. No puzzle result could change it.
+- **Quick check**: about a minute, for between games. A 10-piece reflex drill and two easy puzzles, no check-in. Two puzzles is a tiny sample, so they count half, and it never changes your baseline.
 
 Every check is saved in the browser. After two checks, puzzle difficulty and scoring calibrate to your own normal. The History page then shows how your rating actually moved after each kind of verdict.
 
@@ -38,7 +43,22 @@ Five signals, each scored 0–100, where about 65 means "a normal day for you":
 | Form     | Streaks, today's swing, session length, rust, slump, personal weak spots | 28% | 30% | 32% | 32% |
 | Check-in | Sleep, energy, mood, surroundings | 12% | 16% | 18% | 20% |
 
-60+ means play rated, 50–59 warm up, 38–49 casual, and below 38 rest. **Stop rules** cap the score at 37 whatever the puzzles say: hitting your daily stop-loss (35 points in blitz by default), losing three in a row in the last few hours, or feeling frustrated after two straight losses. Both limits can be changed for each player and time control.
+60+ means play rated, 50–59 warm up, 38–49 casual, and below 38 rest. **Stop rules** cap the score at 37 whatever the puzzles say:
+- hitting your daily stop-loss (35 points in blitz by default)
+- losing three in a row in the last few hours
+- passing your session time limit (2 hours of blitz by default)
+- feeling frustrated after two straight losses
+
+All limits can be changed for each player and time control.
+
+## Session guard
+
+Turn it on from the player page or from a verdict, then play as usual: in another tab, the Lichess or Chess.com app, or another device. About once a minute it reads your newest rated games in the chosen time control (Lichess: games since the last one it has; Chess.com: the current month's archive, which comes back as a cheap 304 when nothing changed). It then re-runs the form analysis against your limits.
+
+- **Careful**: two or more losses in a row (below your limit), half your stop-loss gone, or a long session (80% of your time limit, or many games in a row).
+- **Stop**: a limit is reached. You get another alert for every game played after that.
+
+An alert fires once when a condition first appears, and again if it clears and comes back. Each alert plays a short tone (Web Audio, unlocked by the click that starts the guard), sends a browser notification if you allow it, and turns the tab title and favicon orange or red with the reason. The guard runs only while the page is open. Background tabs are fine, but phones usually pause background pages, and some desktop browsers put long-idle tabs to sleep (battery saver), so keep the tab visible or exempt the site. After three failed reads in a row it alerts you that it can't see your games. After a reload or a closed tab, the page offers to resume the guard for up to 12 hours.
 
 The full explanation, including the limits, is on the site's "How it works" page. The weights live in `js/scoring.js` and the form rules in `js/analysis.js`, so they're easy to tune.
 
@@ -67,6 +87,7 @@ js/api.js         Lichess, Chess.com and puzzle data, normalised
 js/analysis.js    form, tilt and personal-pattern analysis
 js/scoring.js     readiness model and personal baseline
 js/store.js       localStorage persistence
+js/guard.js       live session guard: polling, alert rules, notifications, sound, tab icon
 js/app.js         views, the check flow and rendering
 ```
 

@@ -11,6 +11,8 @@
   var GAP = { bullet: 25, blitz: 35, rapid: 55, classical: 95 };
   // A sitting this long starts to cost most players.
   var LONG = { bullet: 30, blitz: 14, rapid: 6, classical: 3 };
+  // Typical game length, to estimate when a session started if only end times are known (Chess.com).
+  var GAME_MIN = { bullet: 2, blitz: 7, rapid: 20, classical: 60 };
   var POS_BUCKETS = {
     bullet: [[1, 5, 'Games 1–5'], [6, 15, 'Games 6–15'], [16, 30, 'Games 16–30'], [31, 999, 'Game 31+']],
     blitz: [[1, 3, 'Games 1–3'], [4, 7, 'Games 4–7'], [8, 12, 'Games 8–12'], [13, 999, 'Game 13+']],
@@ -20,7 +22,11 @@
   var HOURS = [[6, 12, 'Morning'], [12, 18, 'Afternoon'], [18, 23, 'Evening'], [23, 30, 'Late night']];
 
   EG.defaultRules = function (tc) {
-    return { stopLoss: { bullet: 50, blitz: 35, rapid: 25, classical: 20 }[tc] || 30, maxLosses: 3 };
+    return {
+      stopLoss: { bullet: 50, blitz: 35, rapid: 25, classical: 20 }[tc] || 30,
+      maxLosses: 3,
+      maxMinutes: { bullet: 90, blitz: 120, rapid: 180, classical: 360 }[tc] || 120
+    };
   };
 
   function expected(me, opp) { return 1 / (1 + Math.pow(10, (opp - me) / 400)); }
@@ -112,11 +118,16 @@
 
     var active = !!last && now - last.end <= gap;
     var sess = last ? gs.filter(function (g) { return g.session === last.session; }) : [];
+    // Session time keeps running for about one game after the last finished game (you may be
+    // mid-game, so a time limit can trip then), but a longer break doesn't count as playing.
+    var sessStart = sess.length ? sess[0].start || sess[0].end - (GAME_MIN[tc] || 7) * MIN : null;
+    var liveEnd = last ? Math.min(now, last.end + (GAME_MIN[tc] || 7) * MIN) : now;
     out.session = Object.assign({
       active: active,
+      start: active ? sessStart : null,
       games: active ? sess.length : 0,
       net: active ? net(sess) : 0,
-      minutes: active && sess.length ? Math.round((last.end - (sess[0].start || sess[0].end)) / MIN) : 0
+      minutes: active && sessStart ? Math.max(0, Math.round((liveEnd - sessStart) / MIN)) : 0
     }, wdl(active ? sess : []));
 
     var streak = { kind: null, n: 0 };
@@ -172,8 +183,12 @@
       } else if (recent && streak.kind === 'L' && streak.n === 1 && P && P.afterLoss.n >= WEAK_N && P.afterLoss.shrunk <= WEAK) {
         flag('afterloss', 'warn', 'Just lost a game', 'Right after a loss you score ' + pct(P.afterLoss.raw) + ' vs expectation (' + P.afterLoss.n + ' games).', 7);
       }
-      if (active && (out.session.games >= (LONG[tc] || 12) || out.session.minutes >= 120)) {
-        flag('long', 'warn', 'Long session', out.session.games + ' games in ' + duration(out.session.minutes) + '. Fatigue builds quietly.', 14);
+      var limit = rules.maxMinutes || 120;
+      if (active && out.session.minutes >= limit) {
+        out.stop = out.stop || 'Session time limit: ' + duration(out.session.minutes) + ' (your limit is ' + duration(limit) + ').';
+        flag('timelimit', 'stop', 'Session time limit reached', 'You have been playing ' + tc + ' for ' + duration(out.session.minutes) + '. Your limit is ' + duration(limit) + '.', 20);
+      } else if (active && (out.session.games >= (LONG[tc] || 12) || out.session.minutes >= limit * 0.8)) {
+        flag('long', 'warn', 'Long session', out.session.games + ' games in ' + duration(out.session.minutes) + ' (your limit is ' + duration(limit) + '). Fatigue builds quietly.', 14);
       }
       if (P && active) {
         var nextPos = out.session.games + 1;
@@ -203,11 +218,10 @@
   }
 
   function pct(x) { var v = Math.round(x * 100); return (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + '%'; }
-  function duration(m) { return m >= 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + ' min'; }
+  function duration(m) { return m >= 60 ? Math.floor(m / 60) + 'h' + (m % 60 ? ' ' + (m % 60) + 'm' : '') : m + ' min'; }
 
-  // What happened in the hours after an earlier check (to test whether its verdict held).
-  function outcomeAfter(games, ts, hours) {
-    var until = ts + (hours || 3) * HOUR;
+  // What happened between a check and `until` (3 hours later, or the next check if sooner).
+  function outcomeAfter(games, ts, until) {
     var gs = games.filter(function (g) { return g.end > ts && g.end <= until; });
     if (!gs.length) return { games: 0 };
     return {
@@ -218,5 +232,20 @@
     };
   }
 
-  EG.analysis = { analyse: analyse, expected: expected, outcomeAfter: outcomeAfter, pct: pct, duration: duration, median: median };
+  /* Add newly fetched games to a list (keeps older games for patterns). Chess.com ratings are
+   * post-game, so a game whose change was unknown takes it from the game before it. */
+  function merge(list, fresh, platform) {
+    var byId = {};
+    list.forEach(function (x) { byId[x.id] = x; });
+    fresh.forEach(function (x) { if (!byId[x.id] || x.diff != null) byId[x.id] = x; });
+    var out = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return a.end - b.end; });
+    if (platform === 'chesscom') {
+      for (var i = 1; i < out.length; i++) {
+        if (out[i].diff == null) out[i] = Object.assign({}, out[i], { before: out[i - 1].after, diff: out[i].after - out[i - 1].after });
+      }
+    }
+    return out;
+  }
+
+  EG.analysis = { analyse: analyse, expected: expected, outcomeAfter: outcomeAfter, merge: merge, pct: pct, duration: duration, median: median, startOfDay: startOfDay };
 })(typeof window !== 'undefined' ? window : globalThis);

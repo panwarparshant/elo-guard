@@ -69,13 +69,18 @@
   }
 
   /* ---------------- views & routing ---------------- */
-  var VIEWS = ['home', 'profile', 'test', 'result', 'history', 'how'];
+  var VIEWS = ['home', 'profile', 'test', 'result', 'guard', 'history', 'how'];
+  var ticker = null;
   function show(v) {
     VIEWS.forEach(function (x) { $('v-' + x).hidden = x !== v; });
-    var nav = v === 'history' || v === 'how' ? v : 'check';
+    var nav = v === 'history' || v === 'how' || v === 'guard' ? v : 'check';
     document.querySelectorAll('[data-nav]').forEach(function (a) {
       if (a.dataset.nav === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
+    if (v === 'guard') $('g-pill').setAttribute('aria-current', 'page'); else $('g-pill').removeAttribute('aria-current');
+    // The guard page shows a live "next check in…" countdown.
+    if (v === 'guard' && !ticker) ticker = setInterval(renderGuardMeta, 1000);
+    if (v !== 'guard' && ticker) { clearInterval(ticker); ticker = null; }
   }
   function go(view) {
     state.view = view;
@@ -85,15 +90,17 @@
   }
   function route() {
     var h = location.hash.slice(1);
-    if (h === 'history' || h === 'how') {
+    if (h === 'history' || h === 'how' || h === 'guard') {
       if (state.view === 'test') abortCheck();
-      if (h === 'history') renderHistory(); else renderHow();
+      if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else renderGuard();
       show(h);
       root.scrollTo(0, 0);
       return;
     }
     if (state.view === 'profile' && state.account) { renderStart(); renderForm(); prefetchPuzzles(); }
+    if (state.view === 'home') renderResume();
     show(state.view);
+    if (state.scrollTo) { var t = $(state.scrollTo); state.scrollTo = null; if (t) t.scrollIntoView({ block: 'start' }); }
   }
 
   /* ---------------- home ---------------- */
@@ -129,6 +136,7 @@
     if (err.kind === 'timeout') return name + ' took too long to answer. Try again in a moment.';
     if (err.kind === 'network') return 'Couldn’t reach ' + name + '. Check your connection and try again.';
     if (err.kind === 'norated') return err.message;
+    if (err.kind === 'internal') return 'Something went wrong reading your ' + name + ' games.';
     return name + ' returned an error (' + (err.status || err.message) + '). Try again shortly.';
   }
 
@@ -244,19 +252,7 @@
   }
 
   // Add newly finished games to what we already have (keeps the older games for patterns).
-  function mergeGames(g, fresh, platform) {
-    var byId = {};
-    g.list.forEach(function (x) { byId[x.id] = x; });
-    fresh.forEach(function (x) { if (!byId[x.id] || x.diff != null) byId[x.id] = x; });
-    var list = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return a.end - b.end; });
-    if (platform === 'chesscom') {
-      // Chess.com ratings are post-game: a game whose change was unknown takes it from the game before.
-      for (var i = 1; i < list.length; i++) {
-        if (list[i].diff == null) { list[i] = Object.assign({}, list[i], { before: list[i - 1].after, diff: list[i].after - list[i - 1].after }); }
-      }
-    }
-    g.list = list;
-  }
+  function mergeGames(g, fresh, platform) { g.list = A.merge(g.list, fresh, platform); }
 
   // Right before a check: live rating again and any games finished since the page loaded,
   // so streaks and stop rules reflect the last few minutes.
@@ -286,16 +282,20 @@
     if (state.tc === tc) { renderForm(); renderStart(); }
   }
 
-  // Record what happened after earlier checks for this player and time control.
+  // Record what happened after earlier checks for this player and time control. Each check owns
+  // the games up to three hours later or until the next check, so no game is counted twice.
   function updateOutcomes(tc) {
     var acc = state.account, list = gameList(tc), now = Date.now();
     if (!acc || !list.length) return;
     var oldest = Math.min.apply(null, list.map(function (g) { return g.end; }));
-    store.history().forEach(function (h) {
-      if (h.account !== key(acc) || h.tc !== tc || (h.outcome && h.outcome.final)) return;
+    var mine = store.history().filter(function (h) { return h.account === key(acc) && h.tc === tc; })
+      .sort(function (a, b) { return a.ts - b.ts; });
+    mine.forEach(function (h, i) {
+      if (h.outcome && h.outcome.final) return;
       if (h.ts < oldest && list.length >= 30) return; // our window no longer reaches back that far
-      var o = A.outcomeAfter(list, h.ts, 3);
-      o.final = now > h.ts + 3 * HOUR + 15 * 60000;
+      var until = Math.min(h.ts + 3 * HOUR, mine[i + 1] ? mine[i + 1].ts : Infinity);
+      var o = A.outcomeAfter(list, h.ts, until);
+      o.final = now > until + 15 * 60000;
       o.checkedAt = now;
       store.updateCheck(h.id, { outcome: o });
     });
@@ -345,12 +345,14 @@
     if (!g || (g.loading && !g.list.length)) {
       el.innerHTML = head + '<p class="loading"><span class="spin"></span>Reading your recent rated ' + tc + ' games…</p>';
       renderPatterns(null, g);
+      renderInstant();
       return;
     }
     if (g.error && !g.list.length) {
       el.innerHTML = head + '<p class="err">' + esc(errorText(g.error, acc.platform, acc.username)) + '</p><button type="button" class="btn ghost" id="p-retry">Try again</button>';
       $('p-retry').onclick = function () { loadGames(tc, true); };
       renderPatterns(null, g);
+      renderInstant();
       return;
     }
     var an = analysisFor(tc);
@@ -391,6 +393,7 @@
     else html += '<p class="fine">Based on your last ' + plural(an.n, 'rated ' + tc + ' game') + '.' + (acc.platform === 'chesscom' ? ' Chess.com can take a few minutes to publish a finished game.' : '') + '</p>';
     el.innerHTML = html;
     renderPatterns(an, g);
+    renderInstant(); // keep the instant verdict in step with the games shown
   }
 
   function prow(label, st, weakNote) {
@@ -435,15 +438,66 @@
     var rules = store.rules(key(acc), tc);
     $('r-stop').value = rules.stopLoss;
     $('r-losses').value = rules.maxLosses;
+    $('r-minutes').value = rules.maxMinutes;
+    renderInstant();
+    renderGuardPanel();
   }
   function saveRules() {
     var acc = state.account, tc = state.tc;
     if (!acc) return;
     var stop = Math.max(5, Math.min(300, Math.round(+$('r-stop').value || 0)));
     var losses = Math.max(2, Math.min(10, Math.round(+$('r-losses').value || 0)));
-    if (!stop || !losses) return;
-    store.setRules(key(acc), tc, { stopLoss: stop, maxLosses: losses });
+    var minutes = Math.max(15, Math.min(600, Math.round(+$('r-minutes').value || 0)));
+    if (!stop || !losses || !minutes) return;
+    store.setRules(key(acc), tc, { stopLoss: stop, maxLosses: losses, maxMinutes: minutes });
     renderForm();
+    renderInstant();
+    EG.guard.reevaluate();
+  }
+
+  // When a stop rule is already reached, the verdict is decided: say so before any puzzles.
+  function renderInstant() {
+    var el = $('p-instant'), btn = $('p-start-btn'), an = state.account && state.tc ? analysisFor(state.tc) : null;
+    var on = !!(an && an.stop);
+    el.hidden = !on;
+    btn.textContent = on ? 'Run the full check anyway' : 'Start the check';
+    btn.classList.toggle('primary', !on);
+    btn.classList.toggle('ghost', on);
+    if (!on) { el.innerHTML = ''; return; }
+    el.innerHTML = '<h3>Instant verdict: rest</h3><p>' + esc(an.stop) + ' Your stop rules already decide today, so no puzzle result can change it.</p>' +
+      '<button type="button" class="btn" id="p-instant-btn">See the verdict</button>';
+    $('p-instant-btn').onclick = instantVerdict;
+  }
+  // Re-read the latest games first: a stop that has since cleared (a new day, a win) must not be recorded.
+  function instantVerdict() {
+    var acc = state.account, tc = state.tc, btn = $('p-instant-btn');
+    if (!acc || !tc) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking your latest games…'; }
+    refreshForCheck(tc).then(function () {
+      if (!state.account || key(state.account) !== key(acc) || state.tc !== tc) return;
+      var an = analysisFor(tc);
+      if (!an || !an.stop) { renderForm(); renderInstant(); return; }
+      recordInstant(state.account, tc, an);
+    });
+  }
+  function recordInstant(acc, tc, an) {
+    var comb = S.combine({ form: an.formScore }, tc, { cap: STOP_CAP });
+    var entry = {
+      id: 'i' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), kind: 'instant',
+      ts: Date.now(), account: key(acc), platform: acc.platform, username: acc.username, tc: tc,
+      rating: acc.ratings[tc].rating, mu: null, tactics: null, speedScore: null, reflex: null,
+      checkin: {}, checkinScore: null, form: an.formScore,
+      flags: an.flags.map(function (f) { return { id: f.id, level: f.level, title: f.title }; }),
+      score: comb.score, verdict: comb.verdict.key, capped: true, shift: null, puzzles: [], outcome: null
+    };
+    store.addCheck(entry);
+    state.result = {
+      entry: entry, comb: comb, tactics: null, speed: null, reflex: null, checkin: null, form: an.formScore, an: an,
+      c: { tc: tc, checkin: {}, base: null, prior: 0, kind: 'instant' }, capWhy: [an.stop], results: []
+    };
+    renderResult();
+    go('result');
+    focusTop($('r-label'));
   }
 
   function prefetchPuzzles() {
@@ -459,6 +513,8 @@
   /* ---------------- the check ---------------- */
   function steps(now) {
     var order = ['checkin', 'reflex', 'puzzles'], idx = order.indexOf(now);
+    var ci = document.querySelector('#t-steps li[data-step="checkin"]');
+    if (ci) ci.hidden = !!(state.check && state.check.kind === 'mini');
     document.querySelectorAll('#t-steps li').forEach(function (li, i) {
       li.classList.toggle('now', i === idx);
       li.classList.toggle('done', i < idx);
@@ -468,22 +524,30 @@
   function side(html) { $('t-side').innerHTML = html; }
   function overlay(html) { var o = $('t-overlay'); o.innerHTML = html ? '<div>' + html + '</div>' : ''; o.hidden = !html; }
 
-  function startCheck(len) {
+  // Full check (check-in, 16-piece drill, 4–10 puzzles) or quick check (10-piece drill, 2 easy puzzles).
+  function startCheck(len, mini) {
     var acc = state.account, tc = state.tc;
     if (!acc || !tc) return;
     if (len) { var r = $('len-' + len); if (r) r.checked = true; }
-    var m = currentMu(), n = puzzleCount();
-    var prior = store.history().filter(function (h) { return h.account === key(acc) && h.tc === tc && h.tactics; }).length;
+    var m = currentMu(), n = mini ? 2 : puzzleCount();
+    var prior = store.history().filter(function (h) { return h.account === key(acc) && h.tc === tc && h.tactics && S.isFull(h); }).length;
+    // Quick checks use two easier puzzles; "Try again" after a failed load must ask for the same set.
+    var loadPuzzles = mini
+      ? function () { var p = api.puzzles(m.mu, 2, [-300, -100]); p.catch(function () {}); return p; }
+      : function () { return prefetchPuzzles(); };
     state.check = {
       id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      kind: mini ? 'mini' : 'full', reflexTrials: mini ? [10, 3] : [16, 5],
       active: true, ts: Date.now(), tc: tc, rating: acc.ratings[tc].rating,
       mu: m.mu, ref: m.base ? m.base.tactics : m.mu, base: m.base, n: n, prior: prior,
       checkin: {}, reflex: null, results: [],
-      puzzles: prefetchPuzzles(),
+      loadPuzzles: loadPuzzles,
+      puzzles: loadPuzzles(),
       refresh: refreshForCheck(tc)
     };
-    document.querySelectorAll('#t-checkin input[type="radio"]').forEach(function (i) { i.checked = false; });
     go('test');
+    if (mini) { startReflexStep(); return; }
+    document.querySelectorAll('#t-checkin input[type="radio"]').forEach(function (i) { i.checked = false; });
     steps('checkin');
     $('t-checkin').hidden = false;
     $('t-arena').hidden = true;
@@ -513,7 +577,7 @@
   /* ---- reflex drill ---- */
   function startReflexStep() {
     var c = state.check;
-    c.checkin = readCheckin();
+    c.checkin = c.kind === 'mini' ? {} : readCheckin();
     steps('reflex');
     $('t-checkin').hidden = true;
     $('t-arena').hidden = false;
@@ -521,7 +585,7 @@
     board.setInteractive(false);
     board.setOrientation('white');
     board.clear();
-    overlay('Tap white pieces<small>Ignore black ones. 16 pieces, about 25 seconds.</small>');
+    overlay('Tap white pieces<small>Ignore black ones. ' + c.reflexTrials[0] + ' pieces, about ' + (c.kind === 'mini' ? 15 : 25) + ' seconds.</small>');
     side('<h2>Reflex drill</h2><p>Pieces appear one at a time. Tap <b>white</b> pieces as fast as you can. Don’t tap <b>black</b> pieces.</p>' +
       '<p class="fine">Keep this tab in front. Switching away pauses the drill.</p>' +
       '<button type="button" class="btn primary" id="rx-go">Start the drill</button>' +
@@ -544,11 +608,11 @@
 
   function runReflex() {
     var c = state.check;
-    var list = trials(16, 5), i = -1, rts = [], lapses = 0, fas = 0, timer = null, cur = null, last = null;
+    var list = trials(c.reflexTrials[0], c.reflexTrials[1]), i = -1, rts = [], lapses = 0, fas = 0, timer = null, cur = null, last = null;
     var squares = [];
     for (var f = 0; f < 8; f++) for (var r = 1; r <= 8; r++) squares.push('abcdefgh'[f] + r);
     overlay('');
-    side('<h2>Reflex drill</h2><p>Tap <b>white</b>. Leave <b>black</b> alone.</p><div class="meter"><div class="meter-h"><span id="rx-n">Piece 0 of 16</span><span id="rx-s"></span></div><div class="bar"><i id="rx-bar"></i></div></div>');
+    side('<h2>Reflex drill</h2><p>Tap <b>white</b>. Leave <b>black</b> alone.</p><div class="meter"><div class="meter-h"><span id="rx-n">Piece 0 of ' + list.length + '</span><span id="rx-s"></span></div><div class="bar"><i id="rx-bar"></i></div></div>');
     rx = {
       running: true,
       tap: function (sq, e) {
@@ -626,7 +690,7 @@
     }).catch(function () {
       if (!state.check || state.check !== c) return;
       side('<h2>Puzzles</h2><p class="err">Couldn’t load puzzles from the Lichess database or the Lichess API. Check your connection and try again.</p><button type="button" class="btn primary" id="pz-retry">Try again</button>');
-      $('pz-retry').onclick = function () { state.prefetch = null; c.puzzles = prefetchPuzzles(); startPuzzleStep(); };
+      $('pz-retry').onclick = function () { state.prefetch = null; c.puzzles = c.loadPuzzles(); startPuzzleStep(); };
     });
   }
 
@@ -849,10 +913,15 @@
     if (c.checkin.mood === 'tilted' && recentLosses) { cap = STOP_CAP; capWhy.push('You feel frustrated after ' + an.streak.n + ' straight losses.'); }
     var comb = S.combine({
       tactics: tactics.score, speed: speed, reflex: reflex ? reflex.score : null, form: form, checkin: checkin
-    }, c.tc, { reflexUncalibrated: !(c.base && c.base.reflexN >= 2), puzzlesUncalibrated: !c.base, cap: cap });
+    }, c.tc, {
+      reflexUncalibrated: !(c.base && c.base.reflexN >= 2),
+      // Two puzzles is a tiny sample (one miss moves tactics ~40 points), so quick checks count them half.
+      puzzlesUncalibrated: !c.base || c.kind === 'mini',
+      cap: cap
+    });
     var shift = S.eloShift(comb.score);
     var entry = {
-      id: c.id, ts: c.ts, account: key(acc), platform: acc.platform, username: acc.username, tc: c.tc, rating: c.rating, mu: c.mu,
+      id: c.id, kind: c.kind || 'full', ts: c.ts, account: key(acc), platform: acc.platform, username: acc.username, tc: c.tc, rating: c.rating, mu: c.mu,
       tactics: { rHat: tactics.rHat, ref: tactics.ref, solved: tactics.solved, total: tactics.total, speed: tactics.speed, score: Math.round(tactics.score) },
       speedScore: Math.round(speed),
       reflex: c.reflex ? Object.assign({ score: Math.round(reflex.score) }, c.reflex) : null,
@@ -887,12 +956,26 @@
   }
 
   function renderResult() {
-    var R = state.result, e = R.entry, acc = state.account, an = R.an, c = R.c;
+    var R = state.result, e = R.entry, an = R.an, c = R.c;
+    var instant = c.kind === 'instant', mini = c.kind === 'mini';
     var band = $('r-band');
     band.className = 'band verdict ' + e.verdict;
     dial($('r-dial'), e.score, true);
-    $('r-who').textContent = TCN[e.tc] + ' · ' + e.username + ' on ' + PN[e.platform] + ' · rated ' + e.rating + (c.base ? '' : ' · calibrating, check ' + Math.min(2, c.prior + 1) + ' of 2');
+    $('r-who').textContent = (instant ? 'Instant verdict · ' : mini ? 'Quick check · ' : '') + TCN[e.tc] + ' · ' + e.username + ' on ' + PN[e.platform] + ' · rated ' + e.rating +
+      (instant || c.base ? '' : mini ? ' · calibrating' : ' · calibrating, check ' + Math.min(2, c.prior + 1) + ' of 2');
     $('r-label').textContent = R.comb.verdict.label;
+    $('r-puzzles').hidden = instant || !R.results.length;
+    $('r-warm').hidden = e.verdict === 'rest';
+    $('r-guard').hidden = !(e.verdict === 'go' || e.verdict === 'warm');
+    $('r-guard').className = 'btn ' + (e.verdict === 'go' ? 'primary' : 'ghost');
+    $('r-warm').className = 'btn ' + (e.verdict === 'warm' ? 'primary' : 'ghost');
+    if (instant) {
+      $('r-summary').innerHTML = esc(SUMMARY.rest) + '<br><b>Your stop rules decided this:</b> ' + esc(R.capWhy.join(' '));
+      $('r-bars').innerHTML = partRow('Form', R.form, 1, an.flags.filter(function (f) { return f.penalty > 0; }).map(function (f) { return f.title; }).join(' · ')) +
+        '<p class="fine">No puzzles, reflex drill or check-in this time: a stop rule caps the verdict at rest, so none of them could change it.</p>';
+      renderReasons(R, an, c, null);
+      return;
+    }
     var swing = an ? an.swing : 7;
     var E = S.expectedVsEqual(e.shift);
     var ten = Math.round(10 * swing * 2 * (E - 0.5));
@@ -911,34 +994,12 @@
       partRow('Check-in', R.checkin, W.checkin || 0, Object.keys(c.checkin).length ? Object.keys(c.checkin).map(function (k) { return { sleep: 'Sleep', energy: 'Energy', mood: 'Mood', focus: 'Surroundings' }[k] + ': ' + ({ poor: 'poor', ok: 'OK', good: 'good', low: 'low', high: 'high', tilted: 'frustrated', neutral: 'neutral', calm: 'calm', distracted: 'distracted', focused: 'quiet' }[c.checkin[k]]); }).join(' · ') : 'Skipped.')
     ];
     $('r-bars').innerHTML = parts.join('') + '<p class="fine">' +
-      (c.base ? '' : 'Calibrating (check ' + Math.min(2, c.prior + 1) + ' of 2): until Elo Guard knows your normal level in ' + c.tc + ', puzzle results count half and the reflex drill counts half. ') +
+      (mini
+        ? 'Two puzzles is a tiny sample, so in a quick check they count half, and quick checks never change your baseline. ' + (c.base ? '' : 'Until you’ve done two full checks in ' + c.tc + ', the reflex drill counts half too. ')
+        : c.base ? '' : 'Calibrating (check ' + Math.min(2, c.prior + 1) + ' of 2): until Elo Guard knows your normal level in ' + c.tc + ', puzzle results count half and the reflex drill counts half. ') +
       'The line on each bar marks a normal day for you (65). Scores of 60 and up overall mean play rated.</p>';
 
-    var why = [];
-    R.capWhy.forEach(function (w) { why.push(['stop', w]); });
-    if (an) an.flags.forEach(function (f) { if (f.id !== 'stoploss' && f.id !== 'tilt') why.push([f.level, f.title + '. ' + f.detail]); });
-    if (t.delta <= -100) why.push(['warn', 'Tactics well below your normal: about ' + t.rHat + ' against ' + Math.round(t.ref) + '.']);
-    else if (t.delta >= 100) why.push(['good', 'Tactics sharper than usual: about ' + t.rHat + ' against ' + Math.round(t.ref) + '.']);
-    if (t.speed != null && t.speed > 1.4) why.push(['warn', 'Slow to find moves, ' + t.speed.toFixed(1) + '× the target time.']);
-    if (c.reflex && R.reflex && R.reflex.score < 45) why.push(['warn', 'Reflexes below par: ' + c.reflex.median + ' ms median, ' + plural(c.reflex.falseAlarms, 'false tap') + '.']);
-    if (c.checkin.sleep === 'poor') why.push(['warn', 'Poor sleep last night.']);
-    if (c.checkin.mood === 'tilted' && !R.capWhy.length) why.push(['warn', 'You feel frustrated, which makes chasing losses more tempting.']);
-    if (!why.length) why.push(['good', 'No red flags anywhere.']);
-
-    var rules = an ? an.rules : EG.defaultRules(e.tc);
-    var todo = [];
-    if (e.verdict === 'go') todo.push('Play. Stop if you lose ' + rules.stopLoss + ' points today or ' + rules.maxLosses + ' games in a row.');
-    if (e.verdict === 'warm') { todo.push('Do five easier warm-up puzzles (button below), then run a quick check.'); todo.push('Or play one casual game first.'); }
-    if (e.verdict === 'casual') { todo.push('Play unrated games today, or a slower time control.'); todo.push('If you play rated anyway, cap it at three games.'); }
-    if (e.verdict === 'rest') { todo.push('Stop for today, or step away from the board for at least an hour.'); todo.push('Come back and check again before your next rated game.'); }
-    var ids = an ? an.flags.map(function (f) { return f.id; }) : [];
-    if (ids.indexOf('long') >= 0) todo.push('Take a 15-minute break away from screens.');
-    if (ids.indexOf('tilt2') >= 0 || ids.indexOf('afterloss') >= 0) todo.push('Don’t queue the next game straight away. Wait ten minutes.');
-    if (ids.indexOf('rust') >= 0 || ids.indexOf('nogames') >= 0) todo.push('Treat your first game or two as a warm-up, or play them unrated.');
-    if (ids.indexOf('hour') >= 0) todo.push('Your results at this time of day are below par. Consider stopping earlier.');
-    if (c.checkin.sleep === 'poor' && e.verdict !== 'rest') todo.push('After poor sleep, prefer longer time controls over bullet.');
-    $('r-reasons').innerHTML = '<ul class="why">' + why.map(function (w) { return '<li class="' + w[0] + '">' + esc(w[1]) + '</li>'; }).join('') + '</ul>' +
-      '<h3>What to do</h3><ol class="todo">' + todo.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>';
+    renderReasons(R, an, c, t);
 
     $('r-plist').innerHTML = R.results.map(function (r, i) {
       var cls = r.solved ? (r.time > r.par ? 'slow' : 'ok') : 'no';
@@ -948,7 +1009,41 @@
       return '<div class="prow2"><span class="st ' + cls + '" aria-label="' + (r.solved ? 'Solved' : 'Missed') + '">' + mark + '</span><div><b>Puzzle ' + (i + 1) + ' · rated ' + esc(r.rating) + '</b><small>' + esc(line) + (themes ? ' · ' + esc(themes) : '') + '</small></div>' +
         '<a href="' + esc(r.url) + '" target="_blank" rel="noopener">Open on Lichess</a></div>';
     }).join('') + '<p class="fine">Puzzles from the ' + esc(c.source || 'Lichess puzzle database') + '.</p>';
-    $('r-warm').hidden = e.verdict === 'rest';
+  }
+
+  // "Why, and what to do": stop rules first, then form flags, then the test results.
+  function renderReasons(R, an, c, t) {
+    var e = R.entry, ci = c.checkin || {};
+    var why = [];
+    R.capWhy.forEach(function (w) { why.push(['stop', w]); });
+    // The first stop rule is already in capWhy (as an.stop); list any others with the form flags.
+    var firstStop = an ? an.flags.filter(function (f) { return f.level === 'stop'; })[0] : null;
+    if (an) an.flags.forEach(function (f) {
+      if (f === firstStop && R.capWhy.indexOf(an.stop) >= 0) return;
+      why.push([f.level, f.title + '. ' + f.detail]);
+    });
+    if (t && t.delta <= -100) why.push(['warn', 'Tactics well below your normal: about ' + t.rHat + ' against ' + Math.round(t.ref) + '.']);
+    else if (t && t.delta >= 100) why.push(['good', 'Tactics sharper than usual: about ' + t.rHat + ' against ' + Math.round(t.ref) + '.']);
+    if (t && t.speed != null && t.speed > 1.4) why.push(['warn', 'Slow to find moves, ' + t.speed.toFixed(1) + '× the target time.']);
+    if (c.reflex && R.reflex && R.reflex.score < 45) why.push(['warn', 'Reflexes below par: ' + c.reflex.median + ' ms median, ' + plural(c.reflex.falseAlarms, 'false tap') + '.']);
+    if (ci.sleep === 'poor') why.push(['warn', 'Poor sleep last night.']);
+    if (ci.mood === 'tilted' && !R.capWhy.length) why.push(['warn', 'You feel frustrated, which makes chasing losses more tempting.']);
+    if (!why.length) why.push(['good', 'No red flags anywhere.']);
+
+    var rules = an ? an.rules : EG.defaultRules(e.tc);
+    var todo = [];
+    if (e.verdict === 'go') todo.push('Play. Stop if you lose ' + rules.stopLoss + ' points today, ' + rules.maxLosses + ' games in a row, or pass ' + A.duration(rules.maxMinutes) + ' in one session. The session guard can watch this for you.');
+    if (e.verdict === 'warm') { todo.push('Do five easier warm-up puzzles (button below), then run the one-minute quick check.'); todo.push('Or play one casual game first.'); }
+    if (e.verdict === 'casual') { todo.push('Play unrated games today, or a slower time control.'); todo.push('If you play rated anyway, cap it at three games.'); }
+    if (e.verdict === 'rest') { todo.push('Stop for today, or step away from the board for at least an hour.'); todo.push('Come back and check again before your next rated game.'); }
+    var ids = an ? an.flags.map(function (f) { return f.id; }) : [];
+    if (ids.indexOf('long') >= 0 || ids.indexOf('timelimit') >= 0) todo.push('Take a 15-minute break away from screens.');
+    if (ids.indexOf('tilt2') >= 0 || ids.indexOf('afterloss') >= 0 || ids.indexOf('tilt') >= 0) todo.push('Don’t queue the next game straight away. Wait ten minutes.');
+    if (ids.indexOf('rust') >= 0 || ids.indexOf('nogames') >= 0) todo.push('Treat your first game or two as a warm-up, or play them unrated.');
+    if (ids.indexOf('hour') >= 0) todo.push('Your results at this time of day are below par. Consider stopping earlier.');
+    if (ci.sleep === 'poor' && e.verdict !== 'rest') todo.push('After poor sleep, prefer longer time controls over bullet.');
+    $('r-reasons').innerHTML = '<ul class="why">' + why.map(function (w) { return '<li class="' + w[0] + '">' + esc(w[1]) + '</li>'; }).join('') + '</ul>' +
+      '<h3>What to do</h3><ol class="todo">' + todo.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ol>';
   }
 
   /* ---------------- warm-up ---------------- */
@@ -970,15 +1065,199 @@
       runSet(list, {
         practice: true, mu: mu, onDone: function (res) {
           var ok = res.filter(function (r) { return r.solved; }).length;
-          side('<h2>Warm-up done</h2><p>' + ok + ' of ' + res.length + ' solved. If you feel switched on, run a quick check before you play rated.</p>' +
-            '<button type="button" class="btn primary" id="w-check">Quick check (4 puzzles)</button><button type="button" class="btn ghost" id="w-back">Back to player</button>');
-          $('w-check').onclick = function () { startCheck(4); };
+          side('<h2>Warm-up done</h2><p>' + ok + ' of ' + res.length + ' solved. If you feel switched on, run the quick check before you play rated.</p>' +
+            '<button type="button" class="btn primary" id="w-check">Quick check · about 1 minute</button><button type="button" class="btn ghost" id="w-back">Back to player</button>');
+          $('w-check').onclick = function () { startCheck(null, true); };
           $('w-back').onclick = function () { go('profile'); };
         }
       });
     }).catch(function () {
       side('<h2>Warm-up</h2><p class="err">Couldn’t load puzzles. Check your connection.</p><button type="button" class="btn ghost" id="w-back">Back to player</button>');
       $('w-back').onclick = function () { go('profile'); };
+    });
+  }
+
+  /* ---------------- session guard ---------------- */
+  function hhmm(t) { return new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); }
+
+  function guardOpts(acc, tc, extra) {
+    return Object.assign({
+      platform: acc.platform, username: acc.username, accountKey: key(acc), tc: tc,
+      rating: acc.ratings[tc] && acc.ratings[tc].rating,
+      list: gameList(tc),
+      rules: function () { return store.rules(key(acc), tc); },
+      // Keep the player page in step when it shows the same player.
+      onGames: function (list, added) {
+        var g = state.games[tc];
+        if (!state.account || key(state.account) !== key(acc) || !g || !g.done) return;
+        mergeGames(g, added, acc.platform);
+        updateOutcomes(tc);
+        if (state.tc === tc) { renderForm(); renderInstant(); }
+      }
+    }, extra || {});
+  }
+
+  function startGuard(tc) {
+    var acc = state.account;
+    tc = tc || state.tc;
+    if (!acc || !tc || !acc.ratings[tc]) return;
+    EG.guard.unlockAudio(); // must happen inside the click, or the alert sound can't play later
+    var running = EG.guard.state();
+    if (running && running.accountKey === key(acc) && running.tc === tc) { location.hash = '#guard'; return; } // already guarding this
+    if (state.tc !== tc) { state.tc = tc; renderProfile(); }
+    var g = state.games[tc];
+    if (!g || g.error) { loadGames(tc, true); g = state.games[tc]; }
+    var btn = $('p-guard-btn');
+    btn.disabled = true;
+    (g.done ? Promise.resolve() : g.ready).then(function () {
+      btn.disabled = false;
+      if (!state.account || key(state.account) !== key(acc)) return;
+      EG.guard.start(guardOpts(acc, tc));
+      renderResume();
+      location.hash = '#guard';
+    });
+  }
+
+  function renderGuardPanel() {
+    var acc = state.account, tc = state.tc, gs = EG.guard.state(), btn = $('p-guard-btn');
+    if (!acc || !tc) return;
+    if (gs && gs.accountKey === key(acc) && gs.tc === tc) btn.textContent = 'Open the session guard';
+    else if (gs) btn.textContent = 'Guard ' + tc + ' instead';
+    else btn.textContent = 'Guard my ' + tc + ' session';
+    $('p-guard-text').textContent = 'Keep Elo Guard open while you play. About once a minute it reads your newest rated ' + tc +
+      ' games and alerts you the moment you hit one of these limits.';
+  }
+
+  function guardBlind(gs) { return !!gs && gs.failures >= 3; }
+  function renderPill() {
+    var gs = EG.guard.state(), p = $('g-pill');
+    if (!gs) { p.hidden = true; return; }
+    var lvl = gs.status ? gs.status.level : 'ok';
+    if (guardBlind(gs) && lvl !== 'stop') lvl = 'stale';
+    p.hidden = false;
+    p.className = 'gpill ' + lvl;
+    $('g-pill-t').textContent = { stop: 'Stop', warn: 'Careful', stale: 'Guard offline' }[lvl] || 'Guard on';
+    p.title = 'Session guard: ' + (lvl === 'stale' ? 'can’t read your games right now' : gs.status ? gs.status.title : 'running');
+  }
+
+  function limitRow(name, value, frac, note) {
+    frac = Math.max(0, Math.min(1, frac || 0));
+    var cls = frac >= 1 ? 'rest' : frac >= 0.6 ? 'casual' : 'go';
+    return '<div class="part"><div class="part-h"><b>' + esc(name) + '</b><span>' + esc(value) + '</span></div>' +
+      '<div class="pbar"><i class="' + cls + '" style="width:' + (frac * 100).toFixed(1) + '%"></i></div><p>' + esc(note) + '</p></div>';
+  }
+  function limitRows(an, rules) {
+    var t = an.today, down = Math.max(0, -t.net);
+    var losses = an.streak.kind === 'L' && an.minutesSince != null && an.minutesSince < 180 ? an.streak.n : 0;
+    var mins = an.session.active ? an.session.minutes : 0;
+    return limitRow('Today’s rating', t.net < 0 ? signed(t.net) + ' of −' + rules.stopLoss : (t.games ? signed(t.net) : '±0'), down / rules.stopLoss,
+        (t.games ? plural(t.games, 'rated game') + ' today, ' + t.w + 'W ' + t.d + 'D ' + t.l + 'L. ' : 'No rated games yet today. ') + 'Stop-loss at −' + rules.stopLoss + '.') +
+      limitRow('Losses in a row', losses + ' of ' + rules.maxLosses, losses / rules.maxLosses, losses ? 'Resets with your next win or draw' : 'No losing streak') +
+      limitRow('Session time', A.duration(mins) + ' of ' + A.duration(rules.maxMinutes), mins / rules.maxMinutes,
+        an.session.active ? plural(an.session.games, 'game') + ' in this session' : 'Not in a session right now. It starts with your next game.');
+  }
+
+  function renderNotifyState() {
+    var s = EG.guard.notifyState();
+    $('g-notify-t').textContent = {
+      granted: 'On. Alerts show up even when this tab is in the background.',
+      denied: 'Blocked. Allow notifications for this site in your browser’s settings to turn them on.',
+      'default': 'Off. Turn them on to get alerts while you play in another tab.',
+      unsupported: 'Not available in this browser. The sound and the tab title still work.'
+    }[s] || '';
+    $('g-notify').hidden = s !== 'default';
+  }
+
+  function renderGuardMeta() {
+    var gs = EG.guard.state(), el = $('g-meta');
+    if (!gs || !el) return;
+    var bits = [];
+    if (gs.polling) bits.push('Checking your games…');
+    else {
+      if (gs.lastPoll) {
+        var s = Math.round((Date.now() - gs.lastPoll) / 1000);
+        bits.push('Last checked ' + (s < 10 ? 'just now' : s < 60 ? s + ' s ago' : ago(gs.lastPoll)));
+      }
+      if (gs.nextAt) bits.push('next check in ' + Math.max(0, Math.round((gs.nextAt - Date.now()) / 1000)) + ' s');
+    }
+    if (gs.error) bits.push(errorText(gs.error, gs.platform, gs.username));
+    el.textContent = bits.join(' · ');
+  }
+
+  function renderGuard() {
+    var gs = EG.guard.state();
+    $('g-band').hidden = !gs;
+    $('g-body').hidden = !gs;
+    $('g-empty').hidden = !!gs;
+    if (!gs) {
+      // Not running: offer to resume a guard that a reload or a closed tab cut short, or to start one.
+      var b = $('g-start-here'), saved = store.prefs().guard;
+      if (saved && Date.now() - saved.startedAt > 12 * HOUR) saved = null;
+      $('g-empty-t').textContent = saved
+        ? 'The guard for ' + saved.username + ' (' + (TCN[saved.tc] || saved.tc) + ' on ' + (PN[saved.platform] || '') + ') stopped when the page reloaded or the tab was closed.'
+        : 'Start it from a player page. It reads your newest rated games about once a minute and alerts you when you hit your limits.';
+      if (saved) { b.hidden = false; b.textContent = 'Resume the guard'; b.onclick = function () { resumeGuard(saved); }; }
+      else if (state.account && state.tc) { b.hidden = false; b.textContent = 'Guard ' + state.account.username + ' · ' + TCN[state.tc]; b.onclick = function () { startGuard(); }; }
+      else b.hidden = true;
+      return;
+    }
+    var st = gs.status || { level: 'ok', title: 'Watching', detail: '' };
+    var blindNow = guardBlind(gs) && st.level !== 'stop';
+    $('g-band').className = 'band gband ' + (blindNow ? 'stale' : st.level);
+    $('g-who').textContent = 'Guarding rated ' + gs.tc + ' · ' + gs.username + ' on ' + PN[gs.platform] + ' · since ' + hhmm(gs.startedAt);
+    $('g-title').textContent = blindNow ? 'Can’t read your games' : st.level === 'stop' ? 'Stop playing rated' : st.level === 'warn' ? 'Careful' : 'All clear';
+    $('g-detail').textContent = blindNow
+      ? errorText(gs.error, gs.platform, gs.username) + ' The guard keeps trying every minute, but your limits aren’t being watched until it reconnects.'
+      : st.level === 'ok' ? 'Nothing close to your limits. Keep it that way.' : st.title + '. ' + st.detail;
+    renderGuardMeta();
+    $('g-limits').innerHTML = gs.an ? limitRows(gs.an, gs.rules()) : '<p class="loading"><span class="spin"></span>Reading your games…</p>';
+    renderNotifyState();
+    $('g-sound').checked = EG.guard.sound();
+    if (!$('g-tip').dataset.msg) {
+      $('g-tip').textContent = 'Play anywhere: another tab, the app or another device. The guard reads your games from ' + PN[gs.platform] +
+        ', so just keep this page open, even in the background.' + (gs.platform === 'chesscom' ? ' Chess.com publishes finished games after a short delay, so alerts can lag by a few minutes.' : '');
+    }
+    var since = gs.list.filter(function (x) { return x.end >= gs.startedAt; });
+    var w = 0, d = 0, l = 0, net = 0;
+    since.forEach(function (x) { if (x.score === 1) w++; else if (x.score === 0) l++; else d++; net += x.diff || 0; });
+    $('g-sess-h').textContent = 'Since you started guarding';
+    $('g-stats').innerHTML = [
+      ['Games', since.length, since.length ? w + 'W ' + d + 'D ' + l + 'L' : 'None yet'],
+      ['Rating', since.length ? '<span class="' + (net > 0 ? 'pos' : net < 0 ? 'neg' : '') + '">' + signed(net) + '</span>' : '—', 'since ' + hhmm(gs.startedAt)],
+      ['Today', gs.an && gs.an.today.games ? signed(gs.an.today.net) : '—', gs.an ? plural(gs.an.today.games, 'game') : ''],
+      ['Alerts', gs.log.filter(function (x) { return x.kind === 'alert'; }).length, gs.lastAlert ? 'last at ' + hhmm(gs.lastAlert.at) : 'none so far']
+    ].map(function (x) { return '<div class="stat"><span>' + x[0] + '</span><b>' + x[1] + '</b><small>' + esc(x[2]) + '</small></div>'; }).join('');
+    $('g-log').innerHTML = gs.log.map(function (x) {
+      var tone = x.kind === 'alert' ? x.tone + ' alert' : x.tone;
+      return '<li class="' + esc(tone) + '"><time>' + esc(hhmm(x.at)) + '</time><i aria-hidden="true"></i><span>' + esc(x.text) + '</span></li>';
+    }).join('');
+  }
+
+  // After a reload the guard is gone; offer to pick it up again (for up to 12 hours).
+  function renderResume() {
+    var el = $('resume'), saved = store.prefs().guard;
+    if (saved && Date.now() - saved.startedAt > 12 * HOUR) { store.setPrefs({ guard: null }); saved = null; }
+    if (!saved || EG.guard.active()) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.innerHTML = '<p>The session guard for <b>' + esc(saved.username) + '</b> (' + esc(TCN[saved.tc] || saved.tc) + ' on ' + esc(PN[saved.platform] || '') + ') stopped when the page reloaded.</p>' +
+      '<button type="button" class="btn primary" id="resume-go">Resume the guard</button><button type="button" class="chip" id="resume-x">Dismiss</button>';
+    $('resume-go').onclick = function () { resumeGuard(saved); };
+    $('resume-x').onclick = function () { store.setPrefs({ guard: null }); renderResume(); };
+  }
+  function resumeGuard(saved) {
+    EG.guard.unlockAudio();
+    setPlatform(saved.platform);
+    $('username').value = saved.username;
+    connect(saved.platform, saved.username).then(function () {
+      var acc = state.account;
+      if (!acc || key(acc) !== saved.accountKey || !acc.ratings[saved.tc]) return;
+      if (state.tc !== saved.tc) { state.tc = saved.tc; renderProfile(); loadGames(saved.tc); }
+      var g = state.games[saved.tc];
+      (g && !g.done ? g.ready : Promise.resolve()).then(function () {
+        EG.guard.start(guardOpts(acc, saved.tc, { startedAt: saved.startedAt, resumed: true }));
+        renderResume();
+        location.hash = '#guard';
+      });
     });
   }
 
@@ -1000,7 +1279,7 @@
     }
     $('h-calib').innerHTML = '<h2>Did the verdicts hold?</h2>' +
       (withOut.length
-        ? '<div class="calib">' + card('After “play rated”', cleared) + card('After a warning', warned) + '</div><p class="fine">Rated games played within three hours of each check. Updated when you load that player here. Small samples swing a lot.</p>'
+        ? '<div class="calib">' + card('After “play rated”', cleared) + card('After a warning', warned) + '</div><p class="fine">Rated games played within three hours of each check, or until your next check if that came sooner, so no game counts twice. Updated when you load that player here. Small samples swing a lot.</p>'
         : '<p class="sub">Play some rated games after a check, then open that player here again. This fills in with what actually happened to your rating after each verdict.</p>');
     if (!h.length) {
       $('h-list').innerHTML = '<h2>All checks</h2><p class="empty">No checks yet. <a href="#check">Run your first one.</a></p>';
@@ -1011,7 +1290,7 @@
         var v = S.VERDICTS.filter(function (d) { return d.key === x.verdict; })[0] || S.VERDICTS[3];
         var after = !x.outcome ? 'not checked yet' : x.outcome.games ? plural(x.outcome.games, 'game') + ', ' + signed(x.outcome.net) : x.outcome.final ? 'no games' : 'pending';
         return '<tr><td>' + esc(when(x.ts)) + '</td><td>' + esc(x.username) + ' · ' + esc(PN[x.platform] || '') + ' ' + esc(TCN[x.tc] || '') + ' ' + esc(x.rating) + '</td>' +
-          '<td><span class="vd ' + esc(x.verdict) + '">' + esc(x.score) + ' · ' + esc(v.short) + '</span></td>' +
+          '<td><span class="vd ' + esc(x.verdict) + '">' + esc((x.kind === 'mini' ? 'Quick · ' : x.kind === 'instant' ? 'Instant · ' : '') + x.score + ' · ' + v.short) + '</span></td>' +
           '<td>' + (x.tactics ? esc(x.tactics.rHat) + ' (' + esc(signed(x.tactics.rHat - x.tactics.ref)) + ')' : '—') + '</td>' +
           '<td>' + (x.reflex && x.reflex.median ? esc(x.reflex.median) + ' ms' : '—') + '</td><td>' + esc(after) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
@@ -1029,7 +1308,7 @@
     document.querySelectorAll('.logo').forEach(function (l) { l.style.backgroundImage = knight; });
     var fav = document.createElement('link');
     fav.rel = 'icon';
-    fav.href = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 45 45"><rect width="45" height="45" rx="10" fill="#efd9b6"/><svg x="3" y="2" width="39" height="39" viewBox="0 0 45 45">' + EG.pieceSvg('bN').replace(/^<svg[^>]*>|<\/svg>$/g, '') + '</svg></svg>');
+    fav.href = EG.guard.iconUrl('ok'); // the guard recolours it orange or red when you hit a limit
     document.head.appendChild(fav);
 
     // Hero: Morphy's Opera Game (1858), just before 16.Qb8+!!
@@ -1087,7 +1366,36 @@
     });
     $('r-stop').addEventListener('change', saveRules);
     $('r-losses').addEventListener('change', saveRules);
+    $('r-minutes').addEventListener('change', saveRules);
     $('p-start-btn').onclick = function () { startCheck(); };
+    $('p-quick').onclick = function () { startCheck(null, true); };
+    $('p-guard-btn').onclick = function () {
+      var gs = EG.guard.state();
+      if (gs && state.account && gs.accountKey === key(state.account) && gs.tc === state.tc) location.hash = '#guard';
+      else startGuard();
+    };
+    $('r-guard').onclick = function () { startGuard(state.result ? state.result.entry.tc : null); };
+
+    // Session guard page
+    $('g-now').onclick = function () { EG.guard.unlockAudio(); EG.guard.poll(); };
+    $('g-stop').onclick = function () { EG.guard.stop(); renderGuard(); renderResume(); };
+    $('g-notify').onclick = function () { EG.guard.askNotify().then(renderNotifyState); };
+    $('g-sound').addEventListener('change', function (e) { EG.guard.setSound(e.target.checked); });
+    $('g-test').onclick = function () {
+      var shown = EG.guard.test(), s = EG.guard.notifyState(), tip = $('g-tip');
+      tip.dataset.msg = '1';
+      tip.textContent = shown ? 'Test notification sent' + (EG.guard.sound() ? ' with a tone.' : '.') :
+        s === 'granted' ? 'Your browser didn’t show the notification. On phones, notifications from web pages often need the site installed.' :
+          'Notifications are off, so only the tone played' + (EG.guard.sound() ? '.' : ' (and sound is off too).');
+      setTimeout(function () { delete tip.dataset.msg; renderGuard(); }, 6000);
+    };
+    $('g-edit').onclick = function () { state.scrollTo = 'p-guard'; };
+    EG.guard.subscribe(function () {
+      renderPill();
+      if (!$('v-guard').hidden) renderGuard();
+      if (state.view === 'profile' && state.account) renderGuardPanel();
+    });
+    renderResume();
     $('t-checkin-next').onclick = startReflexStep;
     $('t-cancel').onclick = function () { abortCheck(); go('profile'); };
     $('r-again').onclick = function () {
