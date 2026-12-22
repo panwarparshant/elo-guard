@@ -12,6 +12,7 @@ A pre-game "am I sharp?" check for chess players. Enter a Lichess or Chess.com u
 5. While you play, the **session guard** watches your games and alerts you mid-session the moment you hit a limit (see below).
 6. **Game review**: pick any recent game for a move-by-move review. It shows an evaluation graph, labels from best to blunder, the better move as an arrow, clock times, your key moments, and accuracy for both players (see below).
 7. **Games** tab: every game you've played on Lichess or Chess.com, newest first, in all time controls, rated and casual. Filter by time control or result, press **Refresh** for new games, load older ones, and open any standard game in the review.
+8. **Sounds** for moves, captures, checks, puzzle results, the reflex drill and the verdict. Switch them off with the speaker button on the check page, in a review or in the footer. The session guard keeps its own alert sound setting.
 
 Two shortcuts:
 - **Instant verdict**: if a stop rule is already reached (stop-loss, losing streak, session time limit), the player page says *rest* straight away. No puzzle result could change it.
@@ -151,6 +152,7 @@ js/store.js       localStorage persistence
 js/guard.js       live session guard: polling, alert rules, notifications, sound, tab icon
 js/engine.js      Stockfish.js worker wrapper (load on demand, UCI, fixed-depth evaluation queue)
 js/review.js      game review: PGN parsing, Lichess-method accuracy and move labels, analysis runs
+js/sfx.js         sound effects (generated, no audio files) and the sound on/off buttons
 js/trends.js      History page trend charts (hand-drawn SVG): data prep, drawing, hover and keyboard readout
 js/firebase-config.js  Firebase project settings for the optional Google sign-in (null = off)
 js/sync.js        optional Google sign-in and sync: merge rules, Firebase Auth + Firestore REST, sync loop

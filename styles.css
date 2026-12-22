@@ -632,6 +632,18 @@ td .vd { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weigh
 }
 .brand { white-space: nowrap; }
 
+.t-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.t-top .stepper { margin: 0 auto 20px; }
+.snd { flex: none; padding: 0 12px; }
+@media (max-width: 440px) { /* three steps and the sound button on one line */
+  .t-top { gap: 8px; }
+  .t-top .stepper { gap: 4px; flex-wrap: nowrap; }
+  .t-top .stepper li { gap: 4px; padding: 6px 8px 6px 5px; font-size: 13px; }
+  .t-top .stepper li::before { width: 20px; height: 20px; font-size: 12px; }
+}
+.snd[aria-pressed="false"] { color: var(--muted); }
+.snd-link { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; margin-left: 10px; padding: 6px 4px; background: none; border: 0; color: var(--maple); font: inherit; cursor: pointer; }
+
 /* ---------- account: optional Google sign-in ---------- */
 .acct { position: relative; display: flex; align-items: center; margin-left: 6px; }
 .acct-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 4px 14px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.28);

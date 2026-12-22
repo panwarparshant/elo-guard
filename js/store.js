@@ -6,7 +6,7 @@
   var K = { prefs: 'eloguard.v1.prefs', history: 'eloguard.v1.history', rules: 'eloguard.v1.rules', reviews: 'eloguard.v1.reviews' };
   var MAX_REVIEWS = 60; // finished game reviews kept (oldest dropped first); about 2 KB each
   // The parts that follow you between devices when you sign in (js/sync.js). The live guard session,
-  // its sound setting and game reviews stay on each device.
+  // sound settings and game reviews stay on each device.
   var SYNCED_PREFS = ['platform', 'username', 'recent']; // (the last time control picked stays per device)
   var hooks = [];
   function changed(what) { hooks.forEach(function (fn) { try { fn(what); } catch (e) { /* a listener must not break saving */ } }); }

@@ -642,12 +642,13 @@
       tap: function (sq, e) {
         if (!rx || !rx.running) return;
         var t = e.timeStamp || performance.now();
-        if (!cur || cur.done || !cur.onset) { fas++; board.flash(sq, 'bad'); return; }
+        if (!cur || cur.done || !cur.onset) { fas++; board.flash(sq, 'bad'); EG.sfx.play('miss'); return; }
         cur.done = true;
-        if (!cur.go) { fas++; board.flash(sq, 'bad'); return; }
-        if (sq !== cur.sq) { lapses++; board.flash(sq, 'bad'); end(); return; }
+        if (!cur.go) { fas++; board.flash(sq, 'bad'); EG.sfx.play('miss'); return; }
+        if (sq !== cur.sq) { lapses++; board.flash(sq, 'bad'); EG.sfx.play('miss'); end(); return; }
         rts.push(Math.max(80, t - cur.onset));
         board.flash(sq, 'good');
+        EG.sfx.play('tap');
         end();
       },
       stop: function () { clearTimeout(timer); rx = null; }
@@ -800,6 +801,7 @@
         if (!m) { set.list.splice(set.i, 1); set.i--; nextPuzzle(); return; }
         syncBoard(chess, true);
         board.setLastMove(m.from, m.to);
+        EG.sfx.move(m.san);
         beginSolve();
       }, 650);
     } else beginSolve();
@@ -837,6 +839,7 @@
     var uci = m.from + m.to + (m.promotion || '');
     syncBoard(cur.chess, true);
     board.setLastMove(m.from, m.to);
+    EG.sfx.move(m.san);
     var mate = cur.chess.in_checkmate();
     if (uci === expected || mate) {
       board.flash(m.to, 'good');
@@ -850,7 +853,7 @@
         if (pz !== cur || cur.done) return;
         var r = uciMove(cur.chess, cur.p.solution[cur.ply]);
         cur.ply++;
-        if (r) { syncBoard(cur.chess, true); board.setLastMove(r.from, r.to); }
+        if (r) { syncBoard(cur.chess, true); board.setLastMove(r.from, r.to); EG.sfx.move(r.san); }
         if (!r || cur.ply >= cur.p.solution.length) { puzzleDone(true); return; }
         cur.waiting = false;
         board.setInteractive(true);
@@ -870,6 +873,7 @@
     clearTimeout(cur.capTimer);
     clearTimeout(cur.wait);
     board.setInteractive(false);
+    if (!info.gaveUp) EG.sfx.play(solved ? 'solved' : 'wrong', info.timeout ? 0 : 0.14); // just after the move itself
     var t = info.timeout ? cur.cap : (performance.now() - cur.startedAt) / 1000;
     var p = cur.p, res = {
       id: p.id, rating: p.rating, solved: solved, time: Math.round(t * 10) / 10, par: Math.round(cur.par * 10) / 10,
@@ -989,6 +993,7 @@
     $('r-who').textContent = (instant ? 'Instant verdict · ' : mini ? 'Quick check · ' : '') + TCN[e.tc] + ' · ' + e.username + ' on ' + PN[e.platform] + ' · rated ' + e.rating +
       (instant || c.base ? '' : mini ? ' · calibrating' : ' · calibrating, check ' + Math.min(2, c.prior + 1) + ' of 2');
     $('r-label').textContent = R.comb.verdict.label;
+    EG.sfx.play(e.verdict);
     $('r-puzzles').hidden = instant || !R.results.length;
     $('r-warm').hidden = e.verdict === 'rest';
     $('r-guard').hidden = !(e.verdict === 'go' || e.verdict === 'warm');
@@ -2028,20 +2033,28 @@
     // Recent games and game review
     $('p-analyse').onclick = analyseRecent;
     rvBoard = new EG.Board($('rv-board'));
-    function step(d) { var rv = state.rv; if (rv && rv.rep) showPly(rv.ply + d, d === 1); }
-    $('rv-first').onclick = function () { showPly(0, false); };
+    // Go to a move the user picked, with its sound (redraws and flips stay silent).
+    function visit(ply, animate) {
+      var rv = state.rv;
+      if (!rv || !rv.rep) return;
+      var was = rv.ply;
+      showPly(ply, animate);
+      if (rv.ply !== was) EG.sfx.move(rv.ply ? rv.rep.moves[rv.ply - 1].san : '');
+    }
+    function step(d) { var rv = state.rv; if (rv && rv.rep) visit(rv.ply + d, d === 1); }
+    $('rv-first').onclick = function () { visit(0, false); };
     $('rv-prev').onclick = function () { step(-1); };
     $('rv-next').onclick = function () { step(1); };
-    $('rv-last').onclick = function () { if (state.rv && state.rv.rep) showPly(state.rv.rep.moves.length, false); };
+    $('rv-last').onclick = function () { if (state.rv && state.rv.rep) visit(state.rv.rep.moves.length, false); };
     $('rv-flip').onclick = function () { var rv = state.rv; if (!rv) return; rv.orient = rv.orient === 'white' ? 'black' : 'white'; showPly(rv.ply, false); };
     $('rv-cancel').onclick = progressAction;
-    $('rv-moves').addEventListener('click', function (e) { var b = e.target.closest('[data-ply]'); if (b) showPly(+b.dataset.ply, false); });
-    $('rv-moments').addEventListener('click', function (e) { var b = e.target.closest('[data-ply]'); if (b) { showPly(+b.dataset.ply, false); $('rv-board').scrollIntoView({ block: 'center', behavior: 'smooth' }); } });
+    $('rv-moves').addEventListener('click', function (e) { var b = e.target.closest('[data-ply]'); if (b) visit(+b.dataset.ply, false); });
+    $('rv-moments').addEventListener('click', function (e) { var b = e.target.closest('[data-ply]'); if (b) { visit(+b.dataset.ply, false); $('rv-board').scrollIntoView({ block: 'center', behavior: 'smooth' }); } });
     $('rv-graph').addEventListener('click', function (e) {
       var rv = state.rv;
       if (!rv || !rv.rep) return;
       var r = this.getBoundingClientRect();
-      showPly(Math.round(((e.clientX - r.left) / r.width) * rv.rep.moves.length), false);
+      visit(Math.round(((e.clientX - r.left) / r.width) * rv.rep.moves.length), false);
     });
     var graphResize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(function () { drawGraph(); }) : null;
     if (graphResize) graphResize.observe($('rv-graph'));
@@ -2049,8 +2062,8 @@
       if ($('v-review').hidden || !state.rv || !state.rv.rep || /input|textarea|select/i.test((e.target && e.target.tagName) || '')) return;
       if (e.key === 'ArrowLeft') { step(-1); e.preventDefault(); }
       else if (e.key === 'ArrowRight') { step(1); e.preventDefault(); }
-      else if (e.key === 'Home') { showPly(0, false); e.preventDefault(); }
-      else if (e.key === 'End') { showPly(state.rv.rep.moves.length, false); e.preventDefault(); }
+      else if (e.key === 'Home') { visit(0, false); e.preventDefault(); }
+      else if (e.key === 'End') { visit(state.rv.rep.moves.length, false); e.preventDefault(); }
     });
     $('t-checkin-next').onclick = startReflexStep;
     $('t-cancel').onclick = function () { abortCheck(); go('profile'); };

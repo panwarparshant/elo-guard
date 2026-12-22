@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="styles.css?v=108fe36e">
+<link rel="stylesheet" href="styles.css?v=f8b09341">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -176,6 +176,7 @@
             <button type="button" class="btn ghost" id="rv-next" aria-label="Next move"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l10-7z" fill="currentColor"/></svg></button>
             <button type="button" class="btn ghost" id="rv-last" aria-label="Last move"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M16 5h2v14h-2zM5 5v14l10-7z" fill="currentColor"/></svg></button>
             <button type="button" class="btn ghost" id="rv-flip">Flip board</button>
+            <button type="button" class="btn ghost snd" data-sound="icon"></button>
           </div>
         </div>
         <aside class="panel rv-side">
@@ -202,11 +203,11 @@
   <!-- The check itself -->
   <section id="v-test" class="view" hidden>
     <div class="band paper test-band">
-      <ol class="stepper" id="t-steps">
+      <div class="t-top"><ol class="stepper" id="t-steps">
         <li data-step="checkin">Check-in</li>
         <li data-step="reflex">Reflex</li>
         <li data-step="puzzles">Puzzles</li>
-      </ol>
+      </ol><button type="button" class="btn ghost snd" data-sound="icon"></button></div>
 
       <div class="checkin panel" id="t-checkin" hidden>
         <h2>How are you, honestly?</h2>
@@ -464,7 +465,7 @@
 
 <footer class="foot">
   <div class="foot-in">
-    <p><b>Elo Guard</b> is an independent tool. It isn't affiliated with Lichess or Chess.com. <a href="#how">How it works</a></p>
+    <p><b>Elo Guard</b> is an independent tool. It isn't affiliated with Lichess or Chess.com. <a href="#how">How it works</a> <button type="button" class="snd-link" data-sound="text"></button></p>
     <p>Data: Lichess API, Chess.com Published-Data API, Lichess puzzle database (CC0). Move rules by <a href="https://github.com/jhlywa/chess.js" rel="noopener">chess.js</a> (BSD-2). Pieces by Colin M.L. Burnett (BSD/GPL/GFDL). Game reviews by <a href="https://github.com/nmrugg/stockfish.js" rel="noopener">Stockfish.js</a> (GPLv3, source on GitHub), running in your browser.</p>
   </div>
 </footer>
@@ -473,7 +474,7 @@
 <script>window.Chess || document.write('<script src="https://cdn.jsdelivr.net/npm/chess.js@0.10.3/chess.js" integrity="sha384-2D/YG6ZVRMpAIE2PL+zjrxBjvzCSytPKkNUB1Ut84ncxjOuTSrkoO66SGAKjsec3" crossorigin="anonymous"><\/script>');</script>
 <script src="js/pieces.js?v=19a79815"></script>
 <script src="js/board.js?v=10e4096d"></script>
-<script src="js/store.js?v=f7910938"></script>
+<script src="js/store.js?v=97b87c75"></script>
 <script src="js/firebase-config.js?v=e5718420"></script>
 <script src="js/sync.js?v=f1954277"></script>
 <script src="js/analysis.js?v=c5e986a9"></script>
@@ -482,8 +483,9 @@
 <script src="js/guard.js?v=19283015"></script>
 <script src="js/engine.js?v=68442e66"></script>
 <script src="js/review.js?v=1e013837"></script>
+<script src="js/sfx.js?v=9bf0f728"></script>
 <script src="js/trends.js?v=f6063dc0"></script>
-<script src="js/app.js?v=e3f7f5e4"></script>
+<script src="js/app.js?v=f054ee24"></script>
 <script src="js/account.js?v=6da67ad9"></script>
 </body>
 </html>
