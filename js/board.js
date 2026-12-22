@@ -45,7 +45,7 @@
       for (var col = 0; col < 8; col++) {
         var sq = this.sqName(col, row);
         var fi = FILES.indexOf(sq[0]), rk = +sq[1];
-        var light = (fi + rk) % 2 === 1;
+        var light = (fi + rk) % 2 === 0; // fi counts from 0, rk from 1: a1 is dark, h1 is light
         var coords = '';
         if (col === 0) coords += '<span class="co r">' + rk + '</span>';
         if (row === 7) coords += '<span class="co f">' + sq[0] + '</span>';
