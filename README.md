@@ -41,6 +41,8 @@ Then open http://localhost:8080. Any static file server works. Opening `index.ht
 
 Upload the folder as-is to any static host: GitHub Pages, Netlify, Cloudflare Pages, Vercel or plain S3. There is nothing to configure: no API keys, no environment variables. The one exception is the optional Google sign-in below, which needs a Firebase project.
 
+Before each release, run `node tools/stamp.js`. It gives every script and the stylesheet a version in `index.html`, so returning visitors never get a new page with an old cached script.
+
 ## Optional Google sign-in (Firebase)
 
 Signing in keeps your players, stop rules and check history online, in the site's own Firestore database under your Google sign-in, so they follow you to other devices. Without a Firebase config (`window.EG_FIREBASE = null` in `js/firebase-config.js`), the button stays hidden and the site is browser-only.
