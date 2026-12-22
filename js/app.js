@@ -69,11 +69,11 @@
   }
 
   /* ---------------- views & routing ---------------- */
-  var VIEWS = ['home', 'profile', 'test', 'result', 'guard', 'review', 'history', 'how'];
+  var VIEWS = ['home', 'profile', 'test', 'result', 'guard', 'review', 'games', 'history', 'how'];
   var ticker = null;
   function show(v) {
     VIEWS.forEach(function (x) { $('v-' + x).hidden = x !== v; });
-    var nav = v === 'history' || v === 'how' || v === 'guard' ? v : 'check';
+    var nav = v === 'games' || v === 'history' || v === 'how' || v === 'guard' ? v : v === 'review' && state.rv && state.rv.from === 'games' ? 'games' : 'check';
     document.querySelectorAll('[data-nav]').forEach(function (a) {
       if (a.dataset.nav === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
@@ -91,12 +91,13 @@
   function route() {
     var h = location.hash.slice(1);
     if (h !== 'review') pauseReview(); // the engine stops when you leave a review; it resumes when you return
-    if (h === 'history' || h === 'how' || h === 'guard' || h === 'review') {
+    if (h === 'games' || h === 'history' || h === 'how' || h === 'guard' || h === 'review') {
       if (state.view === 'test') abortCheck();
-      if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else if (h === 'guard') renderGuard(); else renderReview();
+      if (h === 'games') openGames(); else if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else if (h === 'guard') renderGuard(); else renderReview();
       show(h);
       if (h === 'history' && trendChart) trendChart.draw(); // charts need the page visible to measure their width
-      root.scrollTo(0, 0);
+      root.scrollTo(0, h === 'games' ? gamesScroll : 0); // back from a review: where you left the list
+      if (h === 'games') gamesScroll = 0;
       return;
     }
     if (state.view === 'profile' && state.account) { renderStart(); renderForm(); prefetchPuzzles(); }
@@ -163,6 +164,7 @@
       state.games = {};
       state.result = null;
       state.prefetch = null;
+      feedPick = null; // the Games tab follows the player you open
       store.remember(plat, acc.username);
       var saved = (store.prefs().tcs || {})[key(acc)];
       state.tc = acc.ratings[saved] ? saved : defaultTc(acc);
@@ -1298,6 +1300,20 @@
     return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true"><path class="ln" d="' + d + '"/></svg>';
   }
 
+  // One game in a list: result, opponent, details, accuracy and the review button.
+  function gameRow(x, plat, reviews, meta) {
+    var res = x.score === 1 ? 'w' : x.score === 0 ? 'l' : 'd';
+    var rv = reviews[plat + ':' + x.id], side = x.color === 'white' ? 'w' : 'b';
+    var eng = rv && rv.engine !== 'lichess' && rv.acc ? rv.acc[side] : null;
+    var accHtml = x.acc != null ? '<b>' + fmtAcc(x.acc) + '</b><small>' + esc(siteName(plat)) + (eng != null ? ' · Elo Guard ' + fmtAcc(eng) : '') + '</small>'
+      : eng != null ? '<b>' + fmtAcc(eng) + '</b><small>Elo Guard</small>' : x.variant ? '' : '<small>no accuracy yet</small>';
+    return '<div class="grow"><span class="res ' + res + '" aria-label="' + { w: 'Win', l: 'Loss', d: 'Draw' }[res] + '">' + res.toUpperCase() + '</span>' +
+      '<div class="who"><b>vs ' + esc(x.oppName) + ' (' + esc(x.opp) + ')</b><small>' + esc(meta.filter(Boolean).join(' · ')) + '</small></div>' +
+      '<div class="acc">' + accHtml + '</div>' +
+      (x.variant ? '<a class="btn ghost" href="' + esc(x.url) + '" target="_blank" rel="noopener">View game</a>' // the reviewer only knows standard chess
+        : '<button type="button" class="btn ghost" data-review="' + esc(x.id) + '">' + (rv ? 'Open review' : 'Review') + '</button>') + '</div>';
+  }
+
   function renderGames(an, g) {
     var el = $('p-games-list'), accEl = $('p-acc'), acc = state.account, tc = state.tc, btn = $('p-analyse');
     if (!acc) return;
@@ -1319,15 +1335,7 @@
         'Review a game, or analyse your last five with the engine, to start tracking your accuracy.</p>';
     var list = an.games.slice(-10).reverse();
     el.innerHTML = '<div class="glist">' + list.map(function (x) {
-      var res = x.score === 1 ? 'w' : x.score === 0 ? 'l' : 'd';
-      var rv = reviews[acc.platform + ':' + x.id], side = x.color === 'white' ? 'w' : 'b';
-      var eng = rv && rv.engine !== 'lichess' && rv.acc ? rv.acc[side] : null;
-      var accHtml = x.acc != null ? '<b>' + fmtAcc(x.acc) + '</b><small>' + esc(siteName(acc.platform)) + (eng != null ? ' · Elo Guard ' + fmtAcc(eng) : '') + '</small>'
-        : eng != null ? '<b>' + fmtAcc(eng) + '</b><small>Elo Guard</small>' : '<small>no accuracy yet</small>';
-      var meta = [x.clock, x.color === 'white' ? 'White' : 'Black', ago(x.end), x.diff != null ? signed(x.diff) : ''].filter(Boolean).join(' · ');
-      return '<div class="grow"><span class="res ' + res + '" aria-label="' + { w: 'Win', l: 'Loss', d: 'Draw' }[res] + '">' + res.toUpperCase() + '</span>' +
-        '<div class="who"><b>vs ' + esc(x.oppName) + ' (' + esc(x.opp) + ')</b><small>' + esc(meta) + '</small></div>' +
-        '<div class="acc">' + accHtml + '</div><button type="button" class="btn ghost" data-review="' + esc(x.id) + '">' + (rv ? 'Open review' : 'Review') + '</button></div>';
+      return gameRow(x, acc.platform, reviews, [x.clock, x.color === 'white' ? 'White' : 'Black', ago(x.end), x.diff != null ? signed(x.diff) : '']);
     }).join('') + '</div>';
     el.onclick = function (e) {
       var b = e.target.closest('[data-review]');
@@ -1421,13 +1429,105 @@
   /* ---------------- game review ---------------- */
   var rvBoard = null, rvTimer = null;
 
-  function openReview(game) {
+  /* ---------------- games tab: every game, newest first ---------------- */
+  var SPEED = { ultraBullet: 'UltraBullet', bullet: 'Bullet', blitz: 'Blitz', rapid: 'Rapid', classical: 'Classical', correspondence: 'Correspondence', daily: 'Daily' };
+  var feed = null, feedPick = null, gamesScroll = 0; // the open feed; the player picked in the tab; where you were in the list
+  function feedPlayers() {
+    var list = (store.prefs().recent || []).filter(function (r) { return r && r.username && PN[r.platform]; });
     var acc = state.account;
+    if (acc) list = [{ platform: acc.platform, username: acc.username }].concat(list);
+    var seen = {};
+    return list.filter(function (r) { var k = r.platform + ':' + r.username.toLowerCase(); r.k = k; return seen[k] ? false : (seen[k] = true); });
+  }
+  function runFeed(kind) {
+    var f = feed;
+    if (!f || f.busy) return;
+    f.busy = kind;
+    f.error = null;
+    f.note = '';
+    renderGamesTab();
+    f.api[kind]().then(function (n) {
+      if (kind === 'refresh') f.note = n ? plural(n, 'new game') : 'No new games';
+      if (kind === 'refresh' || !f.checkedAt) f.checkedAt = Date.now();
+    }, function (err) { f.error = err; }).then(function () {
+      f.busy = null;
+      f.list = f.api.games();
+      if (feed === f && location.hash === '#games') renderGamesTab();
+    });
+  }
+  function openGames() {
+    var players = feedPlayers();
+    var cur = players.filter(function (p) { return p.k === feedPick; })[0] || players[0];
+    if (!cur) { feed = null; renderGamesTab(); return; }
+    if (!feed || feed.k !== cur.k) {
+      feed = { k: cur.k, platform: cur.platform, username: cur.username, api: api.feed(cur.platform, cur.username), list: [], busy: null, error: null, note: '', checkedAt: 0 };
+      runFeed('more');
+    } else renderGamesTab();
+  }
+  function dayName(t) {
+    var days = Math.round((A.startOfDay(Date.now()) - A.startOfDay(t)) / DAY);
+    return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : new Date(t).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  function renderGamesTab() {
+    var f = feed, players = feedPlayers();
+    $('gm-empty').hidden = !!f;
+    $('gm-panel').hidden = !f;
+    $('gm-filters').hidden = !f;
+    $('gm-refresh').hidden = !f;
+    $('gm-status').textContent = '';
+    if (!f) { $('gm-sub').textContent = 'Every game you’ve played on Lichess or Chess.com, in one list.'; return; }
+    $('gm-sub').textContent = f.username + ' on ' + PN[f.platform] + ', every time control, rated and casual.';
+    $('gm-who').innerHTML = players.map(function (p) { return '<option value="' + esc(p.k) + '">' + esc(p.username + ' · ' + PN[p.platform]) + '</option>'; }).join('');
+    $('gm-who').value = f.k;
+    $('gm-who-wrap').hidden = players.length < 2;
+
+    // Time controls found so far; keep the chosen one even if this player hasn't any loaded.
+    var tcSel = $('gm-tc'), tc = tcSel.value || 'all', have = {};
+    f.list.forEach(function (x) { if (x.tc) have[x.tc] = 1; });
+    if (tc !== 'all') have[tc] = 1;
+    tcSel.innerHTML = '<option value="all">All time controls</option>' + Object.keys(SPEED).filter(function (k) { return have[k]; })
+      .map(function (k) { return '<option value="' + k + '">' + SPEED[k] + '</option>'; }).join('');
+    tcSel.value = tc;
+    var res = $('gm-res').value;
+    var list = f.list.filter(function (x) { return (tc === 'all' || x.tc === tc) && (res === 'all' || String(x.score) === res); });
+
+    var btn = $('gm-refresh'), more = $('gm-more'), first = f.busy === 'more' && !f.list.length;
+    btn.disabled = !!f.busy;
+    btn.textContent = f.busy === 'refresh' ? 'Refreshing…' : 'Refresh';
+    more.hidden = f.api.done() || first || (!f.list.length && !!f.error);
+    more.disabled = !!f.busy;
+    more.textContent = f.busy === 'more' ? 'Loading older games…' : 'Load older games';
+    $('gm-status').textContent = [f.note, f.checkedAt ? 'checked ' + new Date(f.checkedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ');
+    $('gm-err').hidden = !f.error;
+    $('gm-err').textContent = f.error ? errorText(f.error, f.platform, f.username) : '';
+
+    var w = 0, d = 0, l = 0;
+    list.forEach(function (x) { if (x.score === 1) w++; else if (x.score === 0) l++; else d++; });
+    $('gm-count').textContent = f.list.length ? (list.length === f.list.length ? plural(list.length, 'game') : list.length + ' of ' + plural(f.list.length, 'game')) +
+      (f.api.done() ? '' : ' loaded') + ' · ' + w + 'W ' + d + 'D ' + l + 'L' : '';
+    var reviews = store.reviews(), day = '', html = '';
+    list.forEach(function (x) {
+      var name = dayName(x.end);
+      if (name !== day) { html += (day ? '</div>' : '') + '<h3 class="gday">' + esc(name) + '</h3><div class="glist">'; day = name; }
+      html += gameRow(x, f.platform, reviews, [
+        [x.variant ? x.variant.replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/^./, function (c) { return c.toUpperCase(); }) : '', SPEED[x.tc] || '', x.clock].filter(Boolean).join(' '),
+        x.rated ? '' : 'Casual', x.color === 'white' ? 'White' : 'Black',
+        new Date(x.end).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }), x.diff != null ? signed(x.diff) : '']);
+    });
+    $('gm-list').innerHTML = html ? html + '</div>'
+      : first ? '<p class="loading"><span class="spin"></span>Loading your games…</p>'
+      : f.list.length ? '<p class="sub">No games match among the ' + f.list.length + ' loaded.' + (f.api.done() ? '' : ' Older ones may.') + '</p>'
+      : f.error ? '' : '<p class="sub">No finished games found.</p>';
+  }
+
+  // who: the player whose game it is, when it isn't the one on the Check page (Games tab).
+  function openReview(game, who) {
+    var acc = who || state.account;
     if (!acc || !game) return;
     if (batch) stopBatch('Paused so the engine can review the game you opened.');
     pauseReview();
     var rv = state.rv = {
-      key: acc.platform + ':' + game.id, game: game, platform: acc.platform, username: acc.username, tc: state.tc,
+      key: acc.platform + ':' + game.id, game: game, platform: acc.platform, username: acc.username, tc: game.tc || state.tc, from: who ? 'games' : null,
       ply: 0, orient: game.color === 'black' ? 'black' : 'white', mine: game.color === 'black' ? 'b' : 'w',
       detail: null, rep: null, evals: [], best: [], res: null, source: null, error: null, loading: true, progress: null, job: null
     };
@@ -1564,7 +1664,7 @@
     if (rv.needsRun && rv.rep && !rv.error) runReviewEngine(rv);
     renderProgress();
     var d = rv.detail, g = rv.game;
-    $('rv-kicker').textContent = 'Game review · ' + TCN[rv.tc] + (g.clock ? ' ' + g.clock : '') + ' · ' + siteName(rv.platform) + ' · ' + when(g.end);
+    $('rv-kicker').textContent = 'Game review · ' + (SPEED[rv.tc] || TCN[rv.tc] || '') + (g.clock ? ' ' + g.clock : '') + ' · ' + siteName(rv.platform) + ' · ' + when(g.end);
     if (!d) {
       $('rv-title').textContent = 'vs ' + g.oppName;
       $('rv-meta').textContent = rv.error ? '' : 'Loading the game…';
@@ -1867,6 +1967,17 @@
       }).catch(function (err) { alertForm(errorText(err, acc.platform, acc.username)); })
         .then(function () { btn.disabled = false; });
     };
+    $('gm-refresh').onclick = function () { runFeed('refresh'); };
+    $('gm-more').onclick = function () { runFeed('more'); };
+    $('gm-tc').onchange = $('gm-res').onchange = renderGamesTab;
+    $('gm-who').onchange = function () { feedPick = this.value; $('gm-tc').value = 'all'; openGames(); };
+    $('gm-list').onclick = function (e) {
+      var b = e.target.closest('[data-review]');
+      var game = b && feed && feed.list.filter(function (x) { return x.id === b.dataset.review; })[0];
+      if (!game) return;
+      gamesScroll = root.scrollY;
+      openReview(game, { platform: feed.platform, username: feed.username });
+    };
     $('p-tcs').addEventListener('change', function (e) {
       if (e.target.name !== 'tc') return;
       state.tc = e.target.value;
@@ -1982,6 +2093,7 @@
       if (state.view === 'home' && !$('username').value && p.username) { if (p.platform) setPlatform(p.platform); $('username').value = p.username; }
       var h = location.hash.slice(1);
       if (h === 'history') renderHistory();
+      else if (h === 'games') openGames();
       else if (state.view === 'profile' && state.account && h !== 'review' && h !== 'guard') {
         var typing = document.activeElement && /^r-/.test(document.activeElement.id || '');
         if (!typing) renderStart();

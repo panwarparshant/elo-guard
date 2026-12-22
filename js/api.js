@@ -220,6 +220,9 @@
         acc: g.accuracies && typeof g.accuracies[color] === 'number' ? g.accuracies[color] : null,
         oppAcc: g.accuracies && typeof g.accuracies[color === 'white' ? 'black' : 'white'] === 'number' ? g.accuracies[color === 'white' ? 'black' : 'white'] : null,
         clock: ccClock(g.time_control),
+        tc: g.time_class,
+        rated: !!g.rated,
+        variant: g.rules && g.rules !== 'chess' ? String(g.rules) : null,
         pgn: typeof g.pgn === 'string' ? g.pgn : null // kept in memory for the game review
       });
       prevAfter = after;
@@ -256,6 +259,121 @@
       }
       return next();
     });
+  }
+
+  /* ---------------- every game, newest first (the Games tab) ---------------- */
+  /* A feed covers all time controls, rated and casual, and variants. more() loads older games,
+   * refresh() looks for new ones and resolves with how many it found; games() is the list so far.
+   * A failed call leaves the list as it was. */
+  var PAGE = 50;
+  function newestFirst(a, b) { return b.end - a.end; }
+
+  function lichessFeed(username) {
+    var uid = username.toLowerCase(), byId = {}, oldest = null, done = false;
+    function page(until) {
+      return queued('lichess', function () {
+        return request(LI + '/api/games/user/' + encodeURIComponent(username) + '?max=' + PAGE +
+          '&moves=false&tags=false&finished=true&accuracy=true' + (until ? '&until=' + until : ''),
+          { headers: { Accept: 'application/x-ndjson' }, timeout: 60000 }).then(function (r) { return r.text(); });
+      }).then(function (t) {
+        var raw = [];
+        t.split('\n').forEach(function (line) { if (line.trim()) { try { raw.push(JSON.parse(line)); } catch (e) { /* skip a broken line */ } } });
+        return raw;
+      });
+    }
+    function norm(g) {
+      var n = normLichess(Object.assign({}, g, { variant: 'standard' }), uid);
+      if (!n) return null;
+      n.tc = g.speed || null;
+      n.rated = !!g.rated;
+      // Games from a set-up position replay normally; other variants don't.
+      n.variant = g.variant && g.variant !== 'standard' && g.variant !== 'fromPosition' ? g.variant : null;
+      return n;
+    }
+    function add(raw) {
+      var fresh = 0;
+      raw.forEach(function (g) {
+        var n = norm(g);
+        if (n) { if (!byId[n.id]) fresh++; byId[n.id] = n; }
+      });
+      return fresh;
+    }
+    function reach(raw) { raw.forEach(function (g) { if (g.createdAt && (oldest == null || g.createdAt < oldest)) oldest = g.createdAt; }); }
+    return {
+      games: function () { return Object.keys(byId).map(function (k) { return byId[k]; }).sort(newestFirst); },
+      done: function () { return done; },
+      more: function () {
+        return page(oldest == null ? null : oldest - 1).then(function (raw) {
+          reach(raw);
+          if (raw.length < PAGE) done = true;
+          return add(raw);
+        });
+      },
+      refresh: function () {
+        return page(null).then(function (raw) {
+          // More new games than one page holds: start the list again rather than leave a hole in it.
+          var overlaps = raw.length < PAGE || raw.some(function (g) { return byId[g.id]; });
+          if (!overlaps) { byId = {}; oldest = null; done = false; }
+          if (!overlaps || oldest == null) { reach(raw); if (raw.length < PAGE) done = true; }
+          return add(raw);
+        });
+      }
+    };
+  }
+
+  function chesscomFeed(username) {
+    var uid = username.toLowerCase(), months = null, loaded = {}, next = 0;
+    function archives() {
+      return queued('chesscom', function () { return getJSON(CC + encodeURIComponent(uid) + '/games/archives'); }).then(function (a) {
+        return (a.archives || []).filter(function (u) { return u.indexOf('https://api.chess.com/') === 0; }).reverse();
+      });
+    }
+    function month(url) {
+      return queued('chesscom', function () { return getJSON(url, { timeout: 30000 }); })
+        .then(function (m) { return (m.games || []).filter(function (g) { return g.end_time; }); });
+    }
+    function games() {
+      // Rating changes come from the game before in the same pool, so rated games are worked out pool by pool.
+      var pools = {}, out = [];
+      Object.keys(loaded).forEach(function (u) {
+        loaded[u].forEach(function (g) {
+          if (!g.rated) out = out.concat(normChesscom([g], uid));
+          else { var k = g.time_class + '|' + g.rules; (pools[k] = pools[k] || []).push(g); }
+        });
+      });
+      Object.keys(pools).forEach(function (k) { out = out.concat(normChesscom(pools[k], uid)); });
+      return out.sort(newestFirst);
+    }
+    function count() { return Object.keys(loaded).reduce(function (n, u) { return n + loaded[u].length; }, 0); }
+    return {
+      games: games,
+      done: function () { return !!months && next >= months.length; },
+      more: function () {
+        var before = count(), tries = 0;
+        function step() {
+          if (next >= months.length || count() - before >= PAGE || tries++ >= 6) return count() - before;
+          return month(months[next]).then(function (gs) { loaded[months[next]] = gs; next++; return step(); });
+        }
+        return (months ? Promise.resolve() : archives().then(function (m) { months = m; })).then(step);
+      },
+      refresh: function () {
+        var had = {};
+        games().forEach(function (g) { had[g.id] = 1; });
+        return archives().then(function (list) {
+          // The newest month we had may have grown, and newer months may have appeared since.
+          var newest = months && months.length ? list.indexOf(months[0]) : -1;
+          var urls = list.slice(0, newest < 0 ? 1 : newest + 1), got = [];
+          return urls.reduce(function (p, u) {
+            return p.then(function () { return month(u); }).then(function (gs) { got.push(gs); });
+          }, Promise.resolve()).then(function () {
+            next = newest < 0 ? urls.length : next + newest;
+            months = list;
+            urls.forEach(function (u, i) { loaded[u] = got[i]; });
+            return games().filter(function (g) { return !had[g.id]; }).length;
+          });
+        });
+      }
+    };
   }
 
   /* ---------------- Puzzles ---------------- */
@@ -430,6 +548,7 @@
       return platform === 'lichess' ? lichessGames(username, tc, opts) : chesscomGames(username, tc, opts);
     },
     latestGames: latestGames,
+    feed: function (platform, username) { return platform === 'lichess' ? lichessFeed(username) : chesscomFeed(username); },
     puzzles: puzzles,
     ladder: ladder,
     _norm: { lichess: normLichess, chesscom: normChesscom, hf: normHF, lichessPuzzle: normLichessPuzzle }

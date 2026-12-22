@@ -11,6 +11,7 @@ A pre-game "am I sharp?" check for chess players. Enter a Lichess or Chess.com u
 4. Gives a **verdict**: *play rated*, *warm up first*, *play casual today* or *rest*, with the reasons and what to do.
 5. While you play, the **session guard** watches your games and alerts you mid-session the moment you hit a limit (see below).
 6. **Game review**: pick any recent game for a move-by-move review. It shows an evaluation graph, labels from best to blunder, the better move as an arrow, clock times, your key moments, and accuracy for both players (see below).
+7. **Games** tab: every game you've played on Lichess or Chess.com, newest first, in all time controls, rated and casual. Filter by time control or result, press **Refresh** for new games, load older ones, and open any standard game in the review.
 
 Two shortcuts:
 - **Instant verdict**: if a stop rule is already reached (stop-loss, losing streak, session time limit), the player page says *rest* straight away. No puzzle result could change it.

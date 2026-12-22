@@ -19,6 +19,7 @@
     <nav aria-label="Main">
       <a class="gpill" id="g-pill" href="#guard" hidden><i aria-hidden="true"></i><span id="g-pill-t">Guard on</span></a>
       <a href="#check" data-nav="check">Check</a>
+      <a href="#games" data-nav="games">Games</a>
       <a href="#history" data-nav="history">History</a>
       <a href="#how" data-nav="how">How it works</a>
       <div class="acct" id="acct" hidden>
@@ -318,6 +319,40 @@
     </div>
   </section>
 
+  <!-- All games -->
+  <section id="v-games" class="view" hidden>
+    <div class="band hero slim">
+      <div class="hero-in col">
+        <div class="phead">
+          <div class="pname">
+            <h1>Your games</h1>
+            <p id="gm-sub"></p>
+          </div>
+          <div class="pactions"><button type="button" class="btn ghost" id="gm-refresh">Refresh</button></div>
+        </div>
+        <p class="h-sync" id="gm-status" role="status"></p>
+      </div>
+    </div>
+    <div class="band paper">
+      <section class="panel g-empty" id="gm-empty" hidden>
+        <h2>No player yet</h2>
+        <p>Open your Lichess or Chess.com player once, and all your games show up here.</p>
+        <a class="btn primary" href="#check">Choose a player</a>
+      </section>
+      <div class="filters" id="gm-filters">
+        <span id="gm-who-wrap" hidden><label for="gm-who">Player</label> <select id="gm-who"></select></span>
+        <span><label for="gm-tc">Time control</label> <select id="gm-tc"><option value="all">All time controls</option></select></span>
+        <span><label for="gm-res">Result</label> <select id="gm-res"><option value="all">All results</option><option value="1">Wins</option><option value="0.5">Draws</option><option value="0">Losses</option></select></span>
+      </div>
+      <section class="panel" id="gm-panel">
+        <p class="sub" id="gm-count"></p>
+        <p class="err" id="gm-err" role="alert" hidden></p>
+        <div id="gm-list"></div>
+        <div class="games-foot"><button type="button" class="btn ghost" id="gm-more">Load older games</button></div>
+      </section>
+    </div>
+  </section>
+
   <!-- History -->
   <section id="v-history" class="view" hidden>
     <div class="band hero slim">
@@ -429,7 +464,7 @@
 
 <footer class="foot">
   <div class="foot-in">
-    <p><b>Elo Guard</b> is an independent tool. It isn't affiliated with Lichess or Chess.com.</p>
+    <p><b>Elo Guard</b> is an independent tool. It isn't affiliated with Lichess or Chess.com. <a href="#how">How it works</a></p>
     <p>Data: Lichess API, Chess.com Published-Data API, Lichess puzzle database (CC0). Move rules by <a href="https://github.com/jhlywa/chess.js" rel="noopener">chess.js</a> (BSD-2). Pieces by Colin M.L. Burnett (BSD/GPL/GFDL). Game reviews by <a href="https://github.com/nmrugg/stockfish.js" rel="noopener">Stockfish.js</a> (GPLv3, source on GitHub), running in your browser.</p>
   </div>
 </footer>

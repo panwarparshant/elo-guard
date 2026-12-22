@@ -447,6 +447,9 @@ input[type="text"], input[type="number"] { min-height: 48px; font-size: 16px; pa
 .grow .acc b { font: 800 22px/1 var(--display); }
 .grow .acc small { display: block; font-size: 12px; color: var(--muted); }
 .grow .btn { min-height: 40px; padding: 0 14px; font-size: 15px; }
+.gday { margin: 18px 0 8px; font: 600 14px/1.3 var(--body); color: var(--muted); }
+.gday:first-child { margin-top: 0; }
+#gm-status:empty { display: none; }
 .games-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 14px; }
 
 /* ---------- game review ---------- */
@@ -683,6 +686,29 @@ td .vd { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weigh
 @media (max-width: 600px) {
   .top nav:has(.acct:not([hidden])) a[data-nav="check"] { display: none; }
   .top nav:has(.acct:not([hidden])):has(.gpill:not([hidden])) a[data-nav="how"] { display: none; }
+}
+/* Four links, the account button and maybe the guard pill: drop what is reachable elsewhere (Check is the
+   logo, How it works is in the footer), then tighten. */
+@media (max-width: 840px) {
+  .top nav:has(.acct:not([hidden])):has(.gpill:not([hidden])) a[data-nav="check"] { display: none; }
+}
+@media (max-width: 700px) {
+  .top nav:has(.acct:not([hidden])):has(.gpill:not([hidden])) a[data-nav="how"] { display: none; }
+}
+@media (max-width: 540px) {
+  .top nav a[data-nav="how"] { display: none; }
+}
+@media (max-width: 500px) {
+  .top nav:has(.acct:not([hidden])) .gpill span { font-size: 0; } /* the coloured dot stays; the words remain for screen readers */
+}
+@media (max-width: 450px) {
+  .top-in { gap: 8px; padding: 0 12px; }
+  .top nav a { padding: 10px 6px; }
+  .acct { margin-left: 2px; }
+  .acct-btn { padding: 4px 10px; }
+}
+@media (max-width: 350px) {
+  .brand { font-size: 0; gap: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
