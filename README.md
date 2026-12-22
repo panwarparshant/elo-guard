@@ -13,6 +13,7 @@ A pre-game "am I sharp?" check for chess players. Enter a Lichess or Chess.com u
 6. **Game review**: pick any recent game for a move-by-move review. It shows an evaluation graph, labels from best to blunder, the better move as an arrow, clock times, your key moments, and accuracy for both players (see below).
 7. **Games** tab: every game you've played on Lichess or Chess.com, newest first, in all time controls, rated and casual. Filter by time control or result, press **Refresh** for new games, load older ones, and open any standard game in the review.
 8. **Sounds** for moves, captures, checks, puzzle results, the reflex drill and the verdict. Switch them off with the speaker button on the check page, in a review or in the footer. The session guard keeps its own alert sound setting.
+9. **Drills** tab: ten-puzzle sets for one tactic at a time (fork, pin, skewer, discovered attack, remove the defender, deflection, trapped piece, hanging piece, back-rank mate) or mixed, where you aren't told which. No clock. Each tactic keeps its own level, which moves like a rating. Drills never change your baseline or a verdict.
 
 Two shortcuts:
 - **Instant verdict**: if a stop rule is already reached (stop-loss, losing streak, session time limit), the player page says *rest* straight away. No puzzle result could change it.
@@ -131,10 +132,11 @@ All requests go straight from the visitor's browser:
 - **Lichess API**: `GET /api/user/{name}` for live ratings, and `GET /api/games/user/{name}` (streamed ndjson, rated games of one time control) for form. Requests are made one at a time, as Lichess asks.
 - **Chess.com Published-Data API**: `/pub/player/{name}`, `/stats` and monthly `/games/{YYYY}/{MM}` archives. Archive ratings are post-game, so per-game changes are taken from consecutive games.
 - **Lichess puzzle database** (CC0) through the Hugging Face dataset viewer API (`datasets-server.huggingface.co/filter`, dataset `Lichess/chess-puzzles`), filtered by rating, popularity and play count. If that is unavailable it falls back to the Lichess puzzle API (`/api/puzzle/batch/mix`).
+- **Drill puzzles** are files in `data/drills`, sampled from the same CC0 database by `node tools/build-drills.js`. They are stored here because the database viewer can't search by tactic and the Lichess API gives anonymous visitors the same 50 puzzles per tactic each time. After rebuilding them, raise `DATA_VERSION` in `js/drills.js`.
 
 ## Privacy
 
-There is no tracking and no server of our own. Checks, recent usernames, stop rules and game reviews are kept in the browser's `localStorage`, and the History page has a button to delete them.
+There is no tracking and no server of our own. Checks, recent usernames, stop rules, game reviews and drill levels are kept in the browser's `localStorage`, and the History page has a button to delete them.
 
 Accounts are optional. If someone signs in with Google, the site's Firebase project receives their name, email address and profile picture. It also keeps their players, stop rules and check history in a Firestore document tied to their sign-in. The database rules stop other users from reading or changing it; the project's owner can see it in the Firebase console. That copy can be deleted from the History page ("Delete all saved data") or the account menu ("Delete my account", which also removes the sign-in record). With sign-in configured, every page load also fetches the Firebase Auth SDK from `www.gstatic.com`, signed in or not. A signed-in browser also talks to `elo-guard.firebaseapp.com` (the sign-in window) and `*.googleapis.com` (tokens and the database).
 
@@ -152,6 +154,8 @@ js/store.js       localStorage persistence
 js/guard.js       live session guard: polling, alert rules, notifications, sound, tab icon
 js/engine.js      Stockfish.js worker wrapper (load on demand, UCI, fixed-depth evaluation queue)
 js/review.js      game review: PGN parsing, Lichess-method accuracy and move labels, analysis runs
+js/drills.js      tactic drills: the tactics, puzzle choice and your level in each
+data/drills/      drill puzzles, one file per tactic: [id, rating, fen, moves]
 js/sfx.js         sound effects (generated, no audio files) and the sound on/off buttons
 js/trends.js      History page trend charts (hand-drawn SVG): data prep, drawing, hover and keyboard readout
 js/firebase-config.js  Firebase project settings for the optional Google sign-in (null = off)

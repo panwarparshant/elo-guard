@@ -3,10 +3,10 @@
 (function (root) {
   'use strict';
   var EG = (root.EG = root.EG || {});
-  var K = { prefs: 'eloguard.v1.prefs', history: 'eloguard.v1.history', rules: 'eloguard.v1.rules', reviews: 'eloguard.v1.reviews' };
+  var K = { prefs: 'eloguard.v1.prefs', history: 'eloguard.v1.history', rules: 'eloguard.v1.rules', reviews: 'eloguard.v1.reviews', drills: 'eloguard.v1.drills' };
   var MAX_REVIEWS = 60; // finished game reviews kept (oldest dropped first); about 2 KB each
   // The parts that follow you between devices when you sign in (js/sync.js). The live guard session,
-  // sound settings and game reviews stay on each device.
+  // sound settings, game reviews and drill levels stay on each device.
   var SYNCED_PREFS = ['platform', 'username', 'recent']; // (the last time control picked stays per device)
   var hooks = [];
   function changed(what) { hooks.forEach(function (fn) { try { fn(what); } catch (e) { /* a listener must not break saving */ } }); }
@@ -86,6 +86,9 @@
         write(K.reviews, all);
       }
     },
+    // Tactic drills: {start, t: {tactic: {lvl, n, ok, ts}}, seen: [puzzle ids]}
+    drills: function () { var d = read(K.drills, null); d = d && typeof d === 'object' ? d : {}; if (!d.t || typeof d.t !== 'object') d.t = {}; return d; },
+    setDrills: function (d) { write(K.drills, d); },
     clearAll: function () {
       Object.keys(K).forEach(function (k) { try { root.localStorage.removeItem(K[k]); } catch (e) { /* ignore */ } });
       changed('clear');

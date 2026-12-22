@@ -1,7 +1,7 @@
 /* Elo Guard — app: views, the check flow and all rendering. */
 (function (root) {
   'use strict';
-  var EG = root.EG, A = EG.analysis, S = EG.scoring, api = EG.api, store = EG.store;
+  var EG = root.EG, A = EG.analysis, S = EG.scoring, api = EG.api, store = EG.store, D = EG.drills;
   var $ = function (id) { return document.getElementById(id); };
   var TCS = ['bullet', 'blitz', 'rapid', 'classical'];
   var TCN = { bullet: 'Bullet', blitz: 'Blitz', rapid: 'Rapid', classical: 'Classical' };
@@ -69,11 +69,11 @@
   }
 
   /* ---------------- views & routing ---------------- */
-  var VIEWS = ['home', 'profile', 'test', 'result', 'guard', 'review', 'games', 'history', 'how'];
+  var VIEWS = ['home', 'profile', 'test', 'result', 'guard', 'review', 'games', 'drills', 'history', 'how'];
   var ticker = null;
   function show(v) {
     VIEWS.forEach(function (x) { $('v-' + x).hidden = x !== v; });
-    var nav = v === 'games' || v === 'history' || v === 'how' || v === 'guard' ? v : v === 'review' && state.rv && state.rv.from === 'games' ? 'games' : 'check';
+    var nav = v === 'test' && state.drill ? 'drills' : v === 'games' || v === 'drills' || v === 'history' || v === 'how' || v === 'guard' ? v : v === 'review' && state.rv && state.rv.from === 'games' ? 'games' : 'check';
     document.querySelectorAll('[data-nav]').forEach(function (a) {
       if (a.dataset.nav === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
@@ -91,9 +91,9 @@
   function route() {
     var h = location.hash.slice(1);
     if (h !== 'review') pauseReview(); // the engine stops when you leave a review; it resumes when you return
-    if (h === 'games' || h === 'history' || h === 'how' || h === 'guard' || h === 'review') {
+    if (h === 'games' || h === 'drills' || h === 'history' || h === 'how' || h === 'guard' || h === 'review') {
       if (state.view === 'test') abortCheck();
-      if (h === 'games') openGames(); else if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else if (h === 'guard') renderGuard(); else renderReview();
+      if (h === 'games') openGames(); else if (h === 'drills') renderDrills(); else if (h === 'history') renderHistory(); else if (h === 'how') renderHow(); else if (h === 'guard') renderGuard(); else renderReview();
       show(h);
       if (h === 'history' && trendChart) trendChart.draw(); // charts need the page visible to measure their width
       root.scrollTo(0, h === 'games' ? gamesScroll : 0); // back from a review: where you left the list
@@ -553,6 +553,7 @@
     var acc = state.account, tc = state.tc;
     if (!acc || !tc) return;
     if (len) { var r = $('len-' + len); if (r) r.checked = true; }
+    state.drill = null;
     var m = currentMu(), n = mini ? 2 : puzzleCount();
     var prior = store.history().filter(function (h) { return h.account === key(acc) && h.tc === tc && h.tactics && S.isFull(h); }).length;
     // Quick checks use two easier puzzles; "Try again" after a failed load must ask for the same set.
@@ -582,6 +583,7 @@
     stopPuzzle();
     mode = null;
     set = null;
+    state.drill = null;
     if (state.check) state.check.active = false;
     state.check = null;
     state.prefetch = null; // a restarted check gets new puzzles
@@ -769,16 +771,17 @@
     if (p.last) board.setLastMove(p.last.slice(0, 2), p.last.slice(2, 4));
     var dots = set.list.map(function (_, i) {
       var r = set.results[i];
-      return '<li class="' + (r ? (r.solved ? (r.time > r.par ? 'slow' : 'ok') : 'no') : i === set.i ? 'now' : '') + '"></li>';
+      return '<li class="' + (r ? (r.solved ? (r.time > r.par && !practice ? 'slow' : 'ok') : 'no') : i === set.i ? 'now' : '') + '"></li>';
     }).join('');
-    side('<div class="pz-top"><b>' + (practice ? 'Warm-up ' : 'Puzzle ') + (set.i + 1) + ' of ' + set.list.length + '</b>' +
+    side('<div class="pz-top"><b>' + (set.opts.title || (practice ? 'Warm-up ' : 'Puzzle ')) + (set.i + 1) + ' of ' + set.list.length + '</b>' +
       '<span class="turn"><i class="' + solver + '"></i>' + (solver === 'w' ? 'White' : 'Black') + ' to move</span></div>' +
-      (practice ? '<p class="fine">No clock, no score. Just get your eye in.</p>'
+      (practice ? '<p class="fine">' + (set.opts.note || 'No clock, no score. Just get your eye in.') + '</p>'
         : '<div class="clock"><b id="pz-clock">0.0 s</b><span id="pz-par">target ' + Math.round(pz.par) + ' s</span></div><div class="bar time" id="pz-bar"><i></i></div>') +
       '<ol class="dots" aria-label="Progress">' + dots + '</ol>' +
       '<p class="fb" id="pz-fb">' + (p.pre ? 'Watch your opponent’s move…' : 'Find the best move.') + '</p>' +
       '<form class="typed" id="pz-typed" autocomplete="off"><label class="sr" for="pz-type">Type a move</label><input type="text" id="pz-type" placeholder="Or type a move, e.g. Nf3" spellcheck="false" autocapitalize="off"><button type="submit" class="btn ghost">Play</button></form>' +
       '<button type="button" class="btn primary" id="pz-next" hidden>Next puzzle</button>' +
+      (set.opts.hint ? '<button type="button" class="linkish" id="pz-hint">Show me the piece</button>' : '') +
       '<button type="button" class="linkish" id="pz-give">I don’t see it</button>' +
       (practice ? '' : '<p class="fine">The clock keeps running if you switch tabs.</p>'));
     $('pz-typed').onsubmit = function (e) {
@@ -794,6 +797,13 @@
     $('pz-give').onclick = function () { if (pz && !pz.done && !pz.waiting) puzzleDone(false, { gaveUp: true }); };
     $('pz-next').onclick = nextPuzzle;
     var cur = pz;
+    if ($('pz-hint')) $('pz-hint').onclick = function () {
+      if (pz !== cur || cur.done || cur.waiting) return;
+      cur.hinted = true;
+      board.mark(cur.p.solution[cur.ply].slice(0, 2), 'hint');
+      $('pz-fb').textContent = 'The marked piece makes the move.';
+      $('pz-fb').className = 'fb';
+    };
     if (p.pre) {
       pz.wait = setTimeout(function () {
         if (pz !== cur) return;
@@ -837,6 +847,7 @@
     var m = cur.chess.move({ from: from, to: to, promotion: promo });
     if (!m) { syncBoard(cur.chess, true); return; }
     var uci = m.from + m.to + (m.promotion || '');
+    board.clearMarks('hint');
     syncBoard(cur.chess, true);
     board.setLastMove(m.from, m.to);
     EG.sfx.move(m.san);
@@ -878,14 +889,16 @@
     var p = cur.p, res = {
       id: p.id, rating: p.rating, solved: solved, time: Math.round(t * 10) / 10, par: Math.round(cur.par * 10) / 10,
       cap: cur.cap, themes: p.themes, url: p.url, steps: Math.ceil(p.solution.length / 2),
-      played: info.played || null, timeout: !!info.timeout, gaveUp: !!info.gaveUp
+      played: info.played || null, timeout: !!info.timeout, gaveUp: !!info.gaveUp, hinted: !!cur.hinted
     };
-    var fb = $('pz-fb'), html;
+    var fb = $('pz-fb'), html, opts = set.opts, tail = opts.explain ? opts.explain(p) : '';
+    board.clearMarks('hint');
+    if ($('pz-hint')) $('pz-hint').hidden = true;
     if (solved) {
       html = cur.practice ? 'Solved.' : 'Solved in ' + secs(t) + (t > cur.par ? ', a bit slower than the ' + Math.round(cur.par) + ' s target.' : '.');
-      if (fb) { fb.textContent = html; fb.className = 'fb ok'; }
+      if (fb) { fb.textContent = html + tail; fb.className = 'fb ok'; }
       set.results.push(res);
-      cur.next = setTimeout(nextPuzzle, cur.practice ? 700 : 900);
+      cur.next = setTimeout(nextPuzzle, opts.delay || (cur.practice ? 700 : 900));
     } else {
       if (info.undo) { cur.chess.undo(); }
       var exp = p.solution[cur.ply];
@@ -897,17 +910,18 @@
         board.arrow(exp.slice(0, 2), exp.slice(2, 4), 'good');
       }, info.undo ? 450 : 0);
       var why = info.timeout ? 'Out of time.' : info.gaveUp ? 'No problem.' : res.played + ' isn’t it.';
-      if (fb) { fb.textContent = why + ' The move was ' + res.best + '.'; fb.className = 'fb no'; }
+      if (fb) { fb.textContent = why + ' The move was ' + res.best + '.' + tail; fb.className = 'fb no'; }
       set.results.push(res);
       var nb = $('pz-next');
       if (nb) {
         nb.hidden = false;
-        nb.textContent = set.i + 1 >= set.list.length ? (cur.practice ? 'Finish warm-up' : 'See my verdict') : 'Next puzzle';
+        nb.textContent = set.i + 1 >= set.list.length ? (opts.finish || (cur.practice ? 'Finish warm-up' : 'See my verdict')) : 'Next puzzle';
         nb.focus();
       }
       var give = $('pz-give');
       if (give) give.hidden = true;
     }
+    if (opts.onResult) opts.onResult(p, res);
     var dots = document.querySelectorAll('#t-side .dots li');
     if (dots[set.i]) dots[set.i].className = solved ? (res.time > res.par && !cur.practice ? 'slow' : 'ok') : 'no';
   }
@@ -1077,9 +1091,84 @@
   }
 
   /* ---------------- warm-up ---------------- */
+  /* ---------------- tactic drills ---------------- */
+  var DRILL_N = 10, START_LEVELS = [['Beginner', 900], ['Club player', 1400], ['Strong', 1900], ['Expert', 2300]];
+  // Where a new tactic starts: your puzzle level from a check or your rating, else the level you picked.
+  function drillStart() {
+    if (state.account && state.tc) return { level: currentMu().mu, known: true };
+    var h = store.history().filter(function (e) { return e.tactics && S.isFull(e); }).pop();
+    if (h) return { level: h.tactics, known: true };
+    return { level: store.drills().start || 1400, known: false };
+  }
+  function drillLevel(id) { var s = store.drills().t[id]; return D.clamp(s ? s.lvl : drillStart().level); }
+
+  function renderDrills() {
+    var d = store.drills(), st = drillStart(), fresh = !Object.keys(d.t).length;
+    $('dr-start').hidden = st.known || !fresh;
+    $('dr-levels').innerHTML = START_LEVELS.map(function (l) {
+      return '<label><input type="radio" name="dr-level" value="' + l[1] + '"' + (l[1] === st.level ? ' checked' : '') + '><span>' + l[0] + '</span></label>';
+    }).join('');
+    $('dr-grid').innerHTML = [D.MIXED].concat(D.THEMES).map(function (t) {
+      var s = d.t[t.id];
+      return '<li><button type="button" class="dcard' + (t.id === 'mixed' ? ' mix' : '') + '" data-drill="' + t.id + '">' +
+        '<i style="background-image:' + esc(EG.pieceUrl(t.icon)) + '" aria-hidden="true"></i><b>' + t.name + '</b><span>' + t.what + '</span>' +
+        '<small>' + (s ? 'Level ' + s.lvl + ' · ' + s.ok + ' of ' + s.n + ' solved' : 'Not tried yet') + '</small></button></li>';
+    }).join('');
+  }
+
+  function startDrill(id, again) {
+    var t = D.theme(id);
+    if (!t) return;
+    stopPuzzle();
+    var me = state.drill = { id: id }, begin = drillLevel(id);
+    go('test');
+    steps('warmup');
+    $('t-checkin').hidden = true;
+    $('t-arena').hidden = false;
+    mode = 'puzzle';
+    overlay('');
+    function fail(msg) {
+      side('<h2>' + t.name + '</h2><p class="err">' + msg + '</p><button type="button" class="btn primary" id="dr-retry">Try again</button><a class="btn ghost" href="#drills">All drills</a>');
+      $('dr-retry').onclick = function () { startDrill(id, again); };
+    }
+    if (!chessReady()) { fail('The chess rules library didn’t load. Check your connection and reload the page.'); return; }
+    side('<h2>' + t.name + '</h2><p class="loading"><span class="spin"></span>Picking puzzles at your level…</p>');
+    (again ? Promise.resolve(again) : D.build(id, begin, DRILL_N)).then(function (list) {
+      if (state.drill !== me) return;
+      if (!list.length) throw new Error('empty');
+      list = list.slice();
+      runSet(list, {
+        practice: true, mu: begin, title: t.name + (again ? ' again: ' : ': '), note: t.look, finish: 'See how you did', delay: id === 'mixed' ? 2200 : 1100, hint: true,
+        explain: function (p) { var x = D.theme(p.tactic); return id === 'mixed' ? ' This was ' + x.a + ': ' + x.what.charAt(0).toLowerCase() + x.what.slice(1) : ''; },
+        onResult: function (p, res) { if (!again) D.record(id, begin, p, res); }, // a second try doesn't change your level
+        onDone: function (res) { drillDone(t, list, res, begin, !!again); }
+      });
+    }).catch(function () { if (state.drill === me) fail('Couldn’t load the puzzles. Check your connection and try again.'); });
+  }
+
+  function drillDone(t, list, res, begin, again) {
+    var ok = res.filter(function (r) { return r.solved; }).length, hinted = res.filter(function (r) { return r.solved && r.hinted; }).length;
+    var missed = list.filter(function (p, i) { return res[i] && (!res[i].solved || res[i].hinted); });
+    var now = drillLevel(t.id), diff = now - begin;
+    board.clear();
+    side('<h2>' + t.name + (again ? ': second try' : ' drill done') + '</h2>' +
+      '<div class="clock"><b>' + ok + ' of ' + res.length + '</b><span>solved' + (hinted ? ', ' + hinted + ' with a hint' : '') + '</span></div>' +
+      (again ? '' : '<p>Your level here is now <b>' + now + '</b>' + (diff ? ' (' + signed(diff) + ')' : '') + '. The next set starts from there.</p>') +
+      (missed.length ? '<p class="fine">To look at again on Lichess: ' + missed.map(function (p) {
+        return '<a href="' + esc(p.url) + '" target="_blank" rel="noopener">' + esc(sanOf(solveFrom(p), p.solution[0])) + '</a>';
+      }).join(', ') + '</p>' : '') +
+      (missed.length ? '<button type="button" class="btn primary" id="dr-missed">Retry ' + plural(missed.length, 'puzzle') + '</button>' : '') +
+      '<button type="button" class="btn ' + (missed.length ? 'ghost' : 'primary') + '" id="dr-more">Another ' + DRILL_N + '</button><a class="btn ghost" href="#drills">All drills</a>');
+    if (missed.length) $('dr-missed').onclick = function () { startDrill(t.id, missed); };
+    $('dr-more').onclick = function () { startDrill(t.id); };
+    focusTop($('t-side').querySelector('h2'));
+  }
+  function solveFrom(p) { var c = new root.Chess(p.fen); if (p.pre) uciMove(c, p.pre); return c; }
+
   function startWarmup() {
     var acc = state.account;
     if (!acc) return;
+    state.drill = null;
     var m = currentMu();
     go('test');
     steps('warmup');
@@ -2072,6 +2161,12 @@
       loadGames(state.tc, true);
     };
     $('r-warm').onclick = startWarmup;
+    $('dr-grid').addEventListener('click', function (e) { var b = e.target.closest('[data-drill]'); if (b) startDrill(b.dataset.drill); });
+    $('dr-levels').addEventListener('change', function (e) { var d = store.drills(); d.start = +e.target.value; store.setDrills(d); });
+    // A drill runs at #check, so a click on Check or the logo changes no address: leave the drill here.
+    document.addEventListener('click', function (e) {
+      if (state.drill && state.view === 'test' && e.target.closest && e.target.closest('a[href="#check"]')) { abortCheck(); route(); }
+    });
 
     var clearArmed = null;
     $('h-clear').onclick = function () {

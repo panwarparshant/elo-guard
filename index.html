@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="styles.css?v=f8b09341">
+<link rel="stylesheet" href="styles.css?v=effdcb41">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -20,6 +20,7 @@
       <a class="gpill" id="g-pill" href="#guard" hidden><i aria-hidden="true"></i><span id="g-pill-t">Guard on</span></a>
       <a href="#check" data-nav="check">Check</a>
       <a href="#games" data-nav="games">Games</a>
+      <a href="#drills" data-nav="drills">Drills</a>
       <a href="#history" data-nav="history">History</a>
       <a href="#how" data-nav="how">How it works</a>
       <div class="acct" id="acct" hidden>
@@ -320,6 +321,21 @@
     </div>
   </section>
 
+  <!-- Tactic drills -->
+  <section id="v-drills" class="view" hidden>
+    <div class="band hero slim">
+      <div class="hero-in col">
+        <h1>Tactic drills</h1>
+        <p class="dr-sub">Pick a tactic and solve ten real-game puzzles of that kind. There is no clock, and each tactic keeps its own level that moves with your results.</p>
+        <div class="dr-start" id="dr-start" hidden><span id="dr-start-l">Start me at</span><div class="seg" role="radiogroup" aria-labelledby="dr-start-l" id="dr-levels"></div></div>
+      </div>
+    </div>
+    <div class="band paper">
+      <ul class="dr-grid" id="dr-grid"></ul>
+      <p class="fine">Drills never change your check scores or your verdict.</p>
+    </div>
+  </section>
+
   <!-- All games -->
   <section id="v-games" class="view" hidden>
     <div class="band hero slim">
@@ -447,6 +463,9 @@
       <h2 id="h-level">How the puzzle level is chosen</h2>
       <p>Puzzle ratings and game ratings are different scales, and Chess.com and Lichess ratings differ too. There is no exact conversion. Elo Guard starts from a rough estimate: about your Lichess-blitz-equivalent rating × 0.85 + 520, so 1500 Lichess blitz gives puzzles around 1800. It then serves a ladder from about 400 points below that to 150 above. After two checks, your own average tactical rating replaces the estimate, so the level and the verdict both calibrate to you.</p>
 
+      <h2 id="h-drills">Tactic drills</h2>
+      <p>The puzzles come from the Lichess puzzle database, where each one is tagged with its tactics, and all of them have been played at least 500 times. A new tactic starts at your puzzle level from your checks or rating, or at the level you pick. After every puzzle your level for that tactic moves like a rating: up for a solve, down for a miss, and hardly at all if you used “Show me the piece”. Mixed drills don’t name the tactic until you’ve answered. Drills are practice only, so they never affect your baseline or a verdict.</p>
+
       <h2 id="h-limits">Limits worth knowing</h2>
       <ul>
         <li>Six puzzles is a small sample. One lucky or unlucky puzzle moves the tactics score, which is why the verdict combines several signals.</li>
@@ -457,8 +476,8 @@
       </ul>
 
       <h2 id="h-data">Data and privacy</h2>
-      <p>Everything runs in your browser. Elo Guard calls the <a href="https://lichess.org/api" rel="noopener">Lichess API</a>, the <a href="https://www.chess.com/news/view/published-data-api" rel="noopener">Chess.com Published-Data API</a> and the <a href="https://database.lichess.org/#puzzles" rel="noopener">Lichess puzzle database</a> (public domain) through the <a href="https://huggingface.co/datasets/Lichess/chess-puzzles" rel="noopener">Hugging Face dataset viewer</a>. For game reviews it downloads the Stockfish.js engine from unpkg.com the first time, and the engine then runs entirely on your device. No account or login is needed. Your checks, preferences, stop rules and finished reviews are stored in this browser's local storage, and you can delete them on the History page.</p>
-      <p id="h-data-acct" hidden>Signing in with Google is optional. If you sign in, Elo Guard keeps a copy of your players, stop rules and check history in its Firebase database (Google Cloud Firestore). That copy is tied to your sign-in, so it appears on every device where you sign in. Other Elo Guard users can’t read or change it, but the person who runs Elo Guard can see the database. Signing in gives Elo Guard your name, email address and profile picture from Google. Game reviews and the session guard stay on each device. “Delete all saved data” on the History page also empties the online copy. “Delete my account” in the account menu deletes the online copy and your sign-in record. So that the sign-in button works, every visit loads Google’s Firebase sign-in code from www.gstatic.com, whether or not you sign in. Once you sign in, your browser also talks to Google’s sign-in and database services (elo-guard.firebaseapp.com and googleapis.com).</p>
+      <p>Everything runs in your browser. Elo Guard calls the <a href="https://lichess.org/api" rel="noopener">Lichess API</a>, the <a href="https://www.chess.com/news/view/published-data-api" rel="noopener">Chess.com Published-Data API</a> and the <a href="https://database.lichess.org/#puzzles" rel="noopener">Lichess puzzle database</a> (public domain) through the <a href="https://huggingface.co/datasets/Lichess/chess-puzzles" rel="noopener">Hugging Face dataset viewer</a>. For game reviews it downloads the Stockfish.js engine from unpkg.com the first time, and the engine then runs entirely on your device. No account or login is needed. Drill puzzles are stored on this site itself. Your checks, preferences, stop rules, finished reviews and drill levels are stored in this browser's local storage, and you can delete them on the History page.</p>
+      <p id="h-data-acct" hidden>Signing in with Google is optional. If you sign in, Elo Guard keeps a copy of your players, stop rules and check history in its Firebase database (Google Cloud Firestore). That copy is tied to your sign-in, so it appears on every device where you sign in. Other Elo Guard users can’t read or change it, but the person who runs Elo Guard can see the database. Signing in gives Elo Guard your name, email address and profile picture from Google. Game reviews, drill levels and the session guard stay on each device. “Delete all saved data” on the History page also empties the online copy. “Delete my account” in the account menu deletes the online copy and your sign-in record. So that the sign-in button works, every visit loads Google’s Firebase sign-in code from www.gstatic.com, whether or not you sign in. Once you sign in, your browser also talks to Google’s sign-in and database services (elo-guard.firebaseapp.com and googleapis.com).</p>
     </div>
   </section>
 </main>
@@ -474,7 +493,7 @@
 <script>window.Chess || document.write('<script src="https://cdn.jsdelivr.net/npm/chess.js@0.10.3/chess.js" integrity="sha384-2D/YG6ZVRMpAIE2PL+zjrxBjvzCSytPKkNUB1Ut84ncxjOuTSrkoO66SGAKjsec3" crossorigin="anonymous"><\/script>');</script>
 <script src="js/pieces.js?v=19a79815"></script>
 <script src="js/board.js?v=10e4096d"></script>
-<script src="js/store.js?v=97b87c75"></script>
+<script src="js/store.js?v=bd77119e"></script>
 <script src="js/firebase-config.js?v=e5718420"></script>
 <script src="js/sync.js?v=f1954277"></script>
 <script src="js/analysis.js?v=c5e986a9"></script>
@@ -483,9 +502,10 @@
 <script src="js/guard.js?v=19283015"></script>
 <script src="js/engine.js?v=68442e66"></script>
 <script src="js/review.js?v=1e013837"></script>
+<script src="js/drills.js?v=0da51a88"></script>
 <script src="js/sfx.js?v=9bf0f728"></script>
 <script src="js/trends.js?v=f6063dc0"></script>
-<script src="js/app.js?v=f054ee24"></script>
+<script src="js/app.js?v=d65b049e"></script>
 <script src="js/account.js?v=6da67ad9"></script>
 </body>
 </html>

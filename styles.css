@@ -165,6 +165,7 @@ input[type="text"], input[type="number"] { min-height: 48px; font-size: 16px; pa
 .sq.last::after { background: var(--hl-last); }
 .sq.sel::after { background: var(--hl-sel); }
 .sq.hov::after { background: var(--hl-hover); }
+.sq.hint::after { background: rgba(47, 125, 225, 0.5); }
 .sq.check { background-image: radial-gradient(circle, rgba(255, 30, 20, 0.95) 0%, rgba(230, 0, 0, 0.55) 35%, rgba(170, 0, 0, 0) 72%); }
 .sq.dest::before { content: ""; position: absolute; left: 36%; top: 36%; width: 28%; height: 28%; border-radius: 50%; background: var(--hl-dot); z-index: 4; pointer-events: none; }
 .sq.dest.cap::before { left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; background: radial-gradient(transparent 0 66%, var(--hl-dot) 67%); }
@@ -317,8 +318,8 @@ input[type="text"], input[type="number"] { min-height: 48px; font-size: 16px; pa
 .clock { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 6px; }
 .clock b { font: 800 48px/1 var(--display); font-variant-numeric: tabular-nums; }
 .clock span { color: var(--muted); font-size: 14px; }
-.dots { list-style: none; display: flex; gap: 6px; padding: 0; margin: 16px 0; flex-wrap: wrap; }
-.dots li { width: 30px; height: 8px; border-radius: 4px; background: var(--line); }
+.dots { list-style: none; display: flex; gap: 6px; padding: 0; margin: 16px 0; }
+.dots li { flex: 0 1 30px; height: 8px; border-radius: 4px; background: var(--line); }
 .dots li.now { background: var(--ink); }
 .dots li.ok { background: var(--go); }
 .dots li.slow { background: var(--warm); }
@@ -635,6 +636,7 @@ td .vd { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weigh
 .t-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .t-top .stepper { margin: 0 auto 20px; }
 .snd { flex: none; padding: 0 12px; }
+.t-top .snd { margin-left: auto; }
 @media (max-width: 440px) { /* three steps and the sound button on one line */
   .t-top { gap: 8px; }
   .t-top .stepper { gap: 4px; flex-wrap: nowrap; }
@@ -643,6 +645,21 @@ td .vd { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weigh
 }
 .snd[aria-pressed="false"] { color: var(--muted); }
 .snd-link { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; margin-left: 10px; padding: 6px 4px; background: none; border: 0; color: var(--maple); font: inherit; cursor: pointer; }
+
+/* ---------- tactic drills ---------- */
+.dr-sub { max-width: 62ch; color: var(--hero-muted); margin: 0; }
+.dr-start { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 18px; font-weight: 600; }
+.dr-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 14px; }
+.dr-grid li:first-child { grid-column: 1 / -1; }
+.dcard { display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: auto 1fr auto; column-gap: 14px; row-gap: 4px; width: 100%; height: 100%; padding: 16px; text-align: left; background: var(--surface); border: 0; border-radius: var(--radius); box-shadow: 0 0 0 1px var(--line) inset; cursor: pointer; }
+.dcard:hover { box-shadow: 0 0 0 2px var(--ink) inset; }
+.dcard i { grid-row: 1 / span 3; width: 52px; height: 52px; border-radius: 10px; background: var(--sq-d) center / 44px no-repeat; }
+.dcard b { font: 700 22px/1.1 var(--display); }
+.dcard span { font-size: 15px; line-height: 1.45; }
+.dcard small { font-size: 13px; color: var(--muted); margin-top: 4px; }
+#pz-hint { margin-right: 20px; }
+.pz-top { flex-wrap: wrap; gap: 4px 14px; }
+.pz-top .turn { white-space: nowrap; }
 
 /* ---------- account: optional Google sign-in ---------- */
 .acct { position: relative; display: flex; align-items: center; margin-left: 6px; }
@@ -719,8 +736,23 @@ td .vd { display: inline-block; padding: 2px 8px; border-radius: 6px; font-weigh
   .acct { margin-left: 2px; }
   .acct-btn { padding: 4px 10px; }
 }
-@media (max-width: 350px) {
+@media (max-width: 410px) {
   .brand { font-size: 0; gap: 0; }
+}
+/* With Drills there are five links. */
+@media (max-width: 760px) {
+  .top nav:has(.acct:not([hidden])) a[data-nav="check"],
+  .top nav:has(.gpill:not([hidden])) a[data-nav="how"] { display: none; }
+}
+@media (max-width: 640px) {
+  .top nav a[data-nav="how"] { display: none; }
+  .top nav:has(.acct:not([hidden])) .gpill span { font-size: 0; }
+}
+@media (max-width: 350px) {
+  .top nav:has(.gpill:not([hidden])) a { padding: 10px 3px; font-size: 13px; }
+}
+@media (max-width: 495px) {
+  .top-in:has(.gpill:not([hidden])) .brand { font-size: 0; gap: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
